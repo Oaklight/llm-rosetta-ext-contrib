@@ -19,6 +19,11 @@ Two jobs belong here beyond forwarding:
   ``anthropic-ratelimit-*`` headers are kept for the quota card and the
   request log, which the CLI's own stdout does not carry reliably.
 
+The forward honours ``https_proxy`` / ``HTTPS_PROXY`` (then ``http_proxy`` /
+``HTTP_PROXY``) and ``no_proxy`` / ``NO_PROXY``: a proxied upstream is reached
+with a ``CONNECT`` tunnel, and the TLS handshake and certificate check happen
+over the tunnel against the upstream's own host name.
+
 Response framing is preserved as the upstream sent it (``Content-Length`` or
 chunked), with ``Connection: close`` added, so the CLI reads exactly one
 response.
@@ -28,12 +33,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import base64
 import secrets
+import socket
 import ssl
+import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, unquote, urlsplit
 
 #: Where the relay forwards when the shim names no upstream.
 DEFAULT_UPSTREAM = "https://api.anthropic.com"
@@ -95,6 +103,92 @@ class RelayError(RuntimeError):
     """The relay could not be started or reached its upstream."""
 
 
+def _env_proxy(upstream: SplitResult) -> SplitResult | None:
+    """The CONNECT proxy the environment names for *upstream*, or ``None``.
+
+    Reads ``https_proxy`` / ``HTTPS_PROXY`` and, when those are unset,
+    ``http_proxy`` / ``HTTP_PROXY`` (an operator who set one variable means
+    every outbound call), and honours ``no_proxy`` / ``NO_PROXY``.  Only an
+    ``https`` upstream is tunnelled: a plain ``http`` upstream is a loopback
+    host, which a proxy cannot reach.
+
+    Raises:
+        RelayError: The variable does not name an ``http://host[:port]`` proxy.
+    """
+    if upstream.scheme != "https":
+        return None
+    proxies = urllib.request.getproxies_environment()
+    value = proxies.get("https") or proxies.get("http")
+    if not value:
+        return None
+    host = upstream.hostname or ""
+    port = upstream.port or 443
+    if urllib.request.proxy_bypass_environment(f"{host}:{port}", proxies):
+        return None
+    proxy = urlsplit(value if "://" in value else f"http://{value}")
+    try:
+        usable = proxy.scheme == "http" and bool(proxy.hostname)
+        proxy.port  # noqa: B018 - raises ValueError on a malformed port
+    except ValueError:
+        usable = False
+    if not usable:
+        raise RelayError(
+            "claude_cli: the proxy variable must name an http://host[:port] "
+            "proxy (CONNECT only)"
+        )
+    return proxy
+
+
+def _proxy_label(proxy: SplitResult) -> str:
+    """``host:port`` of a proxy; its credential never appears in a message."""
+    return f"{proxy.hostname}:{proxy.port or 80}"
+
+
+def _open_tunnel(
+    proxy: SplitResult, host: str, port: int, timeout: float
+) -> socket.socket:
+    """Open a TCP tunnel to ``host:port`` through *proxy* with ``CONNECT``.
+
+    Blocking; the caller runs it off the event loop.  The socket comes back
+    connected to the origin and still plain: the TLS handshake, and with it the
+    certificate check, happens over the tunnel in the caller.
+
+    Raises:
+        RelayError: The proxy answered anything but ``2xx``.
+        OSError: The proxy could not be reached.
+    """
+    label = _proxy_label(proxy)
+    sock = socket.create_connection((proxy.hostname or "", proxy.port or 80), timeout)
+    try:
+        sock.settimeout(timeout)
+        target = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        head = [f"CONNECT {target} HTTP/1.1", f"Host: {target}"]
+        if proxy.username is not None:
+            credential = f"{unquote(proxy.username)}:{unquote(proxy.password or '')}"
+            token = base64.b64encode(credential.encode("utf-8")).decode("ascii")
+            head.append(f"Proxy-Authorization: Basic {token}")
+        sock.sendall(("\r\n".join(head) + "\r\n\r\n").encode("latin-1"))
+        answer = b""
+        while b"\r\n\r\n" not in answer:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            answer += chunk
+            if len(answer) > 64 * 1024:
+                break
+        status_line = answer.split(b"\r\n", 1)[0].decode("latin-1")
+        parts = status_line.split(" ", 2)
+        if len(parts) < 2 or not parts[1].startswith("2"):
+            raise RelayError(
+                f"claude_cli: the proxy {label} refused CONNECT to {target}: "
+                f"{status_line or 'no answer'}"
+            )
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
 class Relay:
     """A one-turn loopback endpoint that forwards one request upstream."""
 
@@ -117,6 +211,8 @@ class Relay:
                 f"loopback host), got {upstream!r}"
             )
         self._timeout = float(timeout)
+        # Read once per turn: the relay lives for one request.
+        self._proxy = _env_proxy(self._upstream)
         self._rewrite = rewrite
         self._restored: bool | None = None
         self._token = secrets.token_urlsafe(18)
@@ -302,13 +398,19 @@ class Relay:
         context = (
             ssl.create_default_context() if self._upstream.scheme == "https" else None
         )
+        proxy = self._proxy
+        via = f" through the proxy {_proxy_label(proxy)}" if proxy else ""
         try:
             up_reader, up_writer = await asyncio.wait_for(
-                asyncio.open_connection(host, port, ssl=context),
+                self._connect(host, port, context),
                 timeout=self._timeout,
             )
+        except RelayError as exc:
+            self._last_error = str(exc)
+            raise
         except (OSError, asyncio.TimeoutError) as exc:
-            self._last_error = f"claude_cli: cannot reach {host}: {exc}"
+            # A failed certificate check lands here too, named in *exc*.
+            self._last_error = f"claude_cli: cannot reach {host}{via}: {exc}"
             raise RelayError(self._last_error) from exc
         try:
             await self._exchange(target, headers, body, up_reader, up_writer, writer)
@@ -318,6 +420,27 @@ class Relay:
                 await up_writer.wait_closed()
             except (ConnectionError, OSError):
                 pass
+
+    async def _connect(
+        self, host: str, port: int, context: ssl.SSLContext | None
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """Open the upstream connection, through the proxy when one applies.
+
+        The TLS handshake is made against *host* itself, so the certificate is
+        verified the same way whether or not a proxy carries the bytes.
+        """
+        if self._proxy is None:
+            return await asyncio.open_connection(host, port, ssl=context)
+        sock = await asyncio.to_thread(
+            _open_tunnel, self._proxy, host, port, self._timeout
+        )
+        try:
+            return await asyncio.open_connection(
+                sock=sock, ssl=context, server_hostname=host
+            )
+        except BaseException:
+            sock.close()
+            raise
 
     async def _exchange(
         self,
