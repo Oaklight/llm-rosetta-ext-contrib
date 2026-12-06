@@ -1,7 +1,7 @@
 # One manifest per extension folder.  Draft schema: see AGENTS.md.
 id: zhipu
 name: Zhipu
-version: 0.5.1
+version: 0.5.2
 maturity: stable
 tags: ["tier:paid", "region:cn"]
 requires:
