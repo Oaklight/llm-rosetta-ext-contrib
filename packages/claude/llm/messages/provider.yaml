@@ -29,7 +29,7 @@ name: claude--messages
 model_type: llm
 format: messages
 group_label: Anthropic (Claude)
-logo: https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/claude.svg
+logo: https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/claude-color.svg
 
 # Images ride through the replay unchanged and a live request against the
 # admin panel's test image answered correctly.  Thinking blocks come back from
