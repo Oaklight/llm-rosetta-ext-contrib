@@ -91,7 +91,10 @@ connection:
 
 hint_msg:
   en: >-
-    Runs the official Claude Code CLI as a model client. The lane's code is a
+    Risk: Anthropic's terms may not allow driving the CLI from another client,
+    so the account may be suspended. Use this lane at your own risk, and
+    preferably with a secondary account. Runs the official Claude Code CLI as a
+    model client. The lane's code is a
     separate plugin: install it with `llm-rosetta-plugins install claude_cli`
     and restart the gateway (without it the provider is refused as an unknown
     transport). Then sign in once on the gateway host with
@@ -103,12 +106,11 @@ hint_msg:
     billing or another provider. Each request starts one `claude` process
     (about 250 MB), so cap concurrency per lane. Images, thinking blocks and
     client tools work: the tool definitions travel on the relay's rewrite and
-    the CLI reports the model's call back unchanged.
-    Anthropic's terms may not allow driving the CLI from another client; use
-    an account you can afford to lose. A provider entry may set
+    the CLI reports the model's call back unchanged. A provider entry may set
     transport_options.upstream to send the request through an organization
     gateway instead of Anthropic's API.
   zh: >-
+    风险：Anthropic 的条款可能不允许从其他客户端驱动该 CLI，账号可能被封禁。请自负责任，建议使用小号。
     把官方 Claude Code CLI 当作模型客户端运行。本通道的代码是一个独立插件：
     先执行 `llm-rosetta-plugins install claude_cli` 并重启网关（缺少插件时，
     该 provider 会以未知 transport 拒绝启动）。然后在网关主机上执行
@@ -118,6 +120,5 @@ hint_msg:
     因此即使网关进程导出了这些变量，仍会使用已保存的订阅，而不是 API 计费或其他供应商。
     每个请求启动一个 `claude` 进程（约 250 MB），请按通道限制并发。
     图片、思考块与客户端工具均可用：工具定义由 relay 改写写入请求体，
-    CLI 会原样返回模型的工具调用。Anthropic 的条款可能不允许从其他客户端
-    驱动该 CLI，请只使用可以承受损失的账号。provider 条目可设置 transport_options.upstream，
+    CLI 会原样返回模型的工具调用。provider 条目可设置 transport_options.upstream，
     让请求经过组织网关而不是 Anthropic 的 API。

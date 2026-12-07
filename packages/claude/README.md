@@ -9,6 +9,10 @@ Anthropic Claude through the vendor's own CLI. Two shims, one transport:
 
 Both lanes leave the credential in the CLI's own login store. Sign in on the gateway host with `claude auth login --claudeai`.
 
+**Risk:** Anthropic's terms may not allow driving its CLI from another client.
+Account suspension is possible. Use these lanes at your own risk, and
+preferably with a secondary account.
+
 Maturity: experimental. Moved here from `llm-rosetta-shim-contrib/providers/claude` and `llm-rosetta-plugins-contrib/plugins/claude-cli`.
 
 ## Status of this copy

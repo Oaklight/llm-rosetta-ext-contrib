@@ -84,7 +84,10 @@ connection:
 
 hint_msg:
   en: >-
-    Runs the Claude Agent SDK adapter over ACP. Requires Node.js 22+ and npx on
+    Risk: Anthropic's terms may not allow third-party ACP use, so the account
+    may be suspended. Use this lane at your own risk, and preferably with a
+    secondary account. Runs the Claude Agent SDK adapter over ACP. Requires
+    Node.js 22+ and npx on
     the gateway host. Sign in once with the Claude Code CLI (or the admin
     panel's Sign in button):
     `claude auth login --claudeai` for a Pro/Max subscription, or
@@ -99,9 +102,8 @@ hint_msg:
     gateway keeps this lane's login under its data directory
     ({acp_home}/claude), so mount that directory on a volume to reuse the
     login after a restart or image upgrade; set acp.home to switch profiles.
-    Anthropic's terms may not allow third-party ACP use; use an
-    account you can afford to lose.
   zh: >-
+    风险：Anthropic 的条款可能不允许第三方 ACP 用法，账号可能被封禁。请自负责任，建议使用小号。
     通过 ACP 运行 Claude Agent SDK 适配器。网关主机需要 Node.js 22+ 与 npx。
     先用 Claude Code CLI 登录一次（或用管理面板的 Sign in 按钮）：订阅账号使用
     `claude auth login --claudeai`，API 计费使用
@@ -113,5 +115,4 @@ hint_msg:
     调用与结果经 ACP 往返；本 shim 设置 ENABLE_TOOL_SEARCH=false，
     让 Claude Code 直接调用这些工具。网关把本通道的登录保存在数据目录
     ({acp_home}/claude) 下；把数据目录挂载到卷上，重启或升级镜像后仍可复用登录，
-    也可设置 acp.home 切换到其他配置。Anthropic 的条款可能不允许第三方 ACP 用法，
-    请只使用可以承受损失的账号。
+    也可设置 acp.home 切换到其他配置。
