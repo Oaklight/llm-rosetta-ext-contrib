@@ -1,7 +1,7 @@
 # One manifest per extension folder.  Draft schema: see AGENTS.md.
 id: kilo_free
 name: Kilo (Free)
-version: 0.4.1
+version: 0.4.2
 maturity: beta
 tags: ["tier:free"]
 requires:
