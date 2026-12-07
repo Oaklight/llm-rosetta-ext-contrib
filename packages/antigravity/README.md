@@ -14,7 +14,7 @@ the client Google expects. That risk is not removed.
 ## Install
 
 ```bash
-pip install "git+https://github.com/Oaklight/llm-rosetta-ext-contrib@antigravity/v0.5.6#subdirectory=packages/antigravity"
+pip install "git+https://github.com/Oaklight/llm-rosetta-ext-contrib@antigravity/v0.5.7#subdirectory=packages/antigravity"
 ```
 
 ## Requirements
@@ -209,5 +209,5 @@ Maturity: beta (tests plus one live verification). The strict-profile measures w
   the operator's own risk.
 - ACP turns carry no sampling parameters; those settings are reported as
   dropped conversion warnings.
-- Google may suspend an account used outside Antigravity's own client. Use an
-  account you can afford to lose.
+- Google may suspend an account used outside Antigravity's own client. Use this
+  lane at your own risk, and preferably with a secondary account.

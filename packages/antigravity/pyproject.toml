@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-rosetta-ext-antigravity"
-version = "0.5.6"
+version = "0.5.7"
 description = "llm-rosetta extension: Google Antigravity through the local agy CLI over ACP"
 readme = "README.md"
 requires-python = ">=3.10"
