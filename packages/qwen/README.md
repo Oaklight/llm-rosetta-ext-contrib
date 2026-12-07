@@ -1,10 +1,10 @@
 # qwen
 
-Qwen through DashScope compatible mode, mainland endpoint by default. The chat shim keeps the bare name `qwen`. A model maker's own API with a static key.
+Qwen through DashScope compatible mode, mainland endpoint by default. The chat shim is `qwen--chat_completions`. A model maker's own API with a static key.
 
 | Provides |
 |---|
-| `qwen` |
+| `qwen--chat_completions` |
 
 Maturity: stable. `since` in the old release metadata: 2026-11-21 (Notes say what it dates).
 

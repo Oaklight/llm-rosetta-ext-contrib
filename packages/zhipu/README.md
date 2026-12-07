@@ -1,10 +1,10 @@
 # zhipu
 
-Zhipu AI's mainland platform (open.bigmodel.cn); `zai` is the international one (api.z.ai). The chat shim keeps the bare name `zhipu`. A model maker's own API with a static key.
+Zhipu AI's mainland platform (open.bigmodel.cn); `zai` is the international one (api.z.ai). The chat shim is `zhipu--chat_completions`. A model maker's own API with a static key.
 
 | Provides |
 |---|
-| `zhipu` |
+| `zhipu--chat_completions` |
 | `zhipu--embedding` |
 | `zhipu--rerank` |
 

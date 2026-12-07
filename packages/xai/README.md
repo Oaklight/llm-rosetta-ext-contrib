@@ -1,10 +1,10 @@
 # xai
 
-xAI. The chat shim keeps the bare name `xai`. A model maker's own API with a static key.
+xAI. The chat shim is `xai--chat_completions`. A model maker's own API with a static key.
 
 | Provides |
 |---|
-| `xai` |
+| `xai--chat_completions` |
 
 Maturity: stable. `since` in the old release metadata: 2026-11-21 (Notes say what it dates).
 

@@ -9,7 +9,7 @@ requires:
   ir: 1
 provides:
   shims:
-    - qwen
+    - qwen--chat_completions
 summary:
   en: "Qwen on DashScope compatible mode (mainland endpoint by default)."
   zh: "通义千问,DashScope 兼容模式(默认大陆端点)。"

@@ -15,7 +15,7 @@ from llm_rosetta.api import ConversionPipeline, get_shim
 from llm_rosetta.contracts.transform import apply_transforms
 
 _SHIMS = {
-    "zhipu": ("llm", "chat_completions"),
+    "zhipu--chat_completions": ("llm", "chat_completions"),
     "zhipu--embedding": ("embeddings", "openai"),
     "zhipu--rerank": ("rerank", "cohere"),
 }
@@ -47,7 +47,7 @@ def test_registers_every_lane():
 
 
 def test_zhipu_has_transforms():
-    s = get_shim("zhipu")
+    s = get_shim("zhipu--chat_completions")
     assert len(s.post_ir_transforms) == 1
     assert len(s.pre_ir_transforms) == 0
     body = {
@@ -79,7 +79,9 @@ def test_zhipu_strips_unsupported():
         "temperature": 0.8,
         "messages": [],
     }
-    result = apply_transforms(get_shim("zhipu").post_ir_transforms, body)
+    result = apply_transforms(
+        get_shim("zhipu--chat_completions").post_ir_transforms, body
+    )
     for field in _STRIPPED:
         assert field not in result
     assert result["model"] == "glm-4"
@@ -88,11 +90,11 @@ def test_zhipu_strips_unsupported():
 
 def test_only_the_chat_lane_declares_constraints():
     declared = {name for name in _SHIMS if get_shim(name).request}
-    assert declared == {"zhipu"}
+    assert declared == {"zhipu--chat_completions"}
 
 
 def _convert(**generation: object):
-    pipe = ConversionPipeline("chat_completions", "zhipu")
+    pipe = ConversionPipeline("chat_completions", "zhipu--chat_completions")
     body = pipe.convert_request(
         {"model": "m", "messages": [{"role": "user", "content": "hi"}], **generation}
     )

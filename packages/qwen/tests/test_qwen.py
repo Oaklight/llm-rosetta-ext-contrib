@@ -19,10 +19,10 @@ def _registered(register):
     register("qwen")
 
 
-def test_registers_the_bare_named_chat_shim():
-    shim = get_shim("qwen")
+def test_registers_the_chat_lane():
+    shim = get_shim("qwen--chat_completions")
     assert shim is not None
-    assert shim.name == "qwen"
+    assert shim.name == "qwen--chat_completions"
     assert (shim.model_type, shim.format) == ("llm", "chat_completions")
     assert shim.group is None
     assert shim.connection.api_key_env == "DASHSCOPE_API_KEY"
@@ -32,7 +32,7 @@ def test_registers_the_bare_named_chat_shim():
 
 
 def test_qwen_has_transforms():
-    s = get_shim("qwen")
+    s = get_shim("qwen--chat_completions")
     assert len(s.post_ir_transforms) == 1
     assert len(s.pre_ir_transforms) == 0
     body = {"frequency_penalty": 0.5, "logit_bias": {}, "messages": []}
@@ -50,7 +50,9 @@ def test_qwen_strips_unsupported():
         "temperature": 0.7,
         "messages": [],
     }
-    result = apply_transforms(get_shim("qwen").post_ir_transforms, body)
+    result = apply_transforms(
+        get_shim("qwen--chat_completions").post_ir_transforms, body
+    )
     assert "frequency_penalty" not in result
     assert "logit_bias" not in result
     assert result["model"] == "qwen-max"

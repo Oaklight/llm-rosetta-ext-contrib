@@ -9,7 +9,7 @@ requires:
   ir: 1
 provides:
   shims:
-    - zhipu
+    - zhipu--chat_completions
     - zhipu--embedding
     - zhipu--rerank
 summary:

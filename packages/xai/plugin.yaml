@@ -9,7 +9,7 @@ requires:
   ir: 1
 provides:
   shims:
-    - xai
+    - xai--chat_completions
 summary:
   en: "xAI Grok chat on an OpenAI-compatible endpoint."
   zh: "xAI Grok 聊天(OpenAI 兼容端点)。"

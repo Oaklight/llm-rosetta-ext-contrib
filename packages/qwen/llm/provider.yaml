@@ -1,4 +1,4 @@
-name: qwen
+name: qwen--chat_completions
 model_type: llm
 format: chat_completions
 
