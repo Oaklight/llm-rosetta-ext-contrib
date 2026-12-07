@@ -1,7 +1,7 @@
 # One manifest per extension folder.  Draft schema: see AGENTS.md.
 id: siliconflow
 name: SiliconFlow
-version: 0.5.2
+version: 0.5.3
 maturity: beta
 tags: ["tier:paid"]
 requires:

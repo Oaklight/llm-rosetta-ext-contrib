@@ -35,7 +35,7 @@
 # (tool call out, client result back, agent reply) is recorded, so ``tools``
 # is in the default capabilities.
 group_label: Google (Antigravity)
-logo: https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/antigravity.svg
+logo: https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/antigravity-color.svg
 
 connection:
   # This lane sends no credential: agy authenticates itself and the gateway

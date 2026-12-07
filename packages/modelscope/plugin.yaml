@@ -1,7 +1,7 @@
 # One manifest per extension folder.  Draft schema: see AGENTS.md.
 id: modelscope
 name: ModelScope
-version: 0.5.2
+version: 0.5.3
 maturity: beta
 tags: ["tier:paid"]
 requires:

@@ -1,7 +1,7 @@
 # One manifest per extension folder.  Draft schema: see AGENTS.md.
 id: volcengine
 name: Volcengine
-version: 0.5.2
+version: 0.5.3
 maturity: stable
 tags: ["tier:paid"]
 requires:
