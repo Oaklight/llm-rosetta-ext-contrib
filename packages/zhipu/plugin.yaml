@@ -3,7 +3,7 @@ id: zhipu
 name: Zhipu
 version: 0.5.2
 maturity: stable
-tags: ["tier:paid", "region:cn"]
+tags: ["tier:paid"]
 requires:
   surface: 1
   ir: 1
