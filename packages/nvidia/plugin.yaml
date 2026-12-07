@@ -1,7 +1,7 @@
 # One manifest per extension folder.  Draft schema: see AGENTS.md.
 id: nvidia
 name: NVIDIA
-version: 0.5.1
+version: 0.5.2
 maturity: beta
 tags: ["tier:paid"]
 requires:

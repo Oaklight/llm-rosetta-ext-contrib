@@ -1,7 +1,7 @@
 # One manifest per extension folder.  Draft schema: see AGENTS.md.
 id: openrouter
 name: OpenRouter
-version: 0.5.1
+version: 0.5.2
 maturity: beta
 tags: ["tier:paid"]
 requires:

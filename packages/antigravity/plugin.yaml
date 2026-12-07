@@ -1,7 +1,7 @@
 # One manifest per extension folder.  Draft schema: see AGENTS.md.
 id: antigravity
 name: Google (Antigravity)
-version: 0.5.7
+version: 0.5.8
 maturity: beta
 tags: ["tier:subscription", "auth:cli"]
 requires:
