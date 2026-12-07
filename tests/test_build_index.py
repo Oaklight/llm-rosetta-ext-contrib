@@ -210,7 +210,7 @@ class TestListingFields:
 
         index = load_index(str(built / "index.json"))
         entry = index["moonshot"][0]
-        assert entry.name and entry.shims == ("moonshot",) and entry.maturity
+        assert entry.name and entry.shims == ("moonshot--chat_completions",) and entry.maturity
         assert index.generated_at.endswith("Z") and index.source
 
     def test_the_dropped_fields_are_not_written(self, built):
