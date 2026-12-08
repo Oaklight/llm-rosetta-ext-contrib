@@ -23,6 +23,12 @@ Every turn's child points ``ANTHROPIC_BASE_URL`` at a per-turn loopback relay
 request with the CLI's own headers, refuses the CLI's recovery attempts, and
 keeps the upstream status and rate-limit headers for the gateway.
 
+The account's model list is read through the same door, without a model turn:
+a catalogue-mode turn lets the CLI build and sign its request, the relay
+answers it locally and borrows its headers for ``GET /v1/models``.  The
+listing follows the endpoint's cursor, and the CLI is stopped as soon as the
+read settles.
+
 ``max_tokens`` stays the CLI's own.  The CLI asks for 32,000 output tokens
 because its adaptive thinking shares that budget, so forwarding a host's small
 value would truncate a reply mid-thought; the field is ignored.  An operator
@@ -803,6 +809,11 @@ class _CliStream(UpstreamStream):
         return self._result
 
     @property
+    def relay(self) -> Relay | None:
+        """The turn's loopback relay, whose headers a catalogue read borrows."""
+        return self._cli.relay
+
+    @property
     def readings(self) -> list[Any]:
         """The upstream calls the relay saw during this turn."""
         relay = self._cli.relay
@@ -1411,6 +1422,36 @@ class ClaudeCliTransport(UpstreamTransport):
     async def close(self) -> None:
         """Release transport resources.  Each turn owns its own process."""
 
+    async def _awaiting_sign_in(self, provider_info: CliProvider) -> str | None:
+        """A sentence saying why the lane needs a human, or ``None``.
+
+        The exchange answers from the CLI's own store.  An unreadable status
+        is not a verdict, and a second, authoritative answer may overturn a
+        first one; both are treated as doubt rather than as a refusal.
+        """
+        exchange = getattr(provider_info, "auth_exchange", None)
+        context = getattr(provider_info, "auth_context", None)
+        check = getattr(exchange, "needs_interactive_setup", None)
+        if not callable(check) or context is None:
+            return None
+        try:
+            waiting = bool(await asyncio.to_thread(check, context))
+        except Exception:  # noqa: BLE001 - an unreadable status is not a verdict
+            waiting = False
+        if waiting:
+            authoritative = getattr(exchange, "setup_state_is_authoritative", None)
+            if callable(authoritative):
+                try:
+                    waiting = bool(await asyncio.to_thread(authoritative, context))
+                except Exception:  # noqa: BLE001 - doubt is not a verdict
+                    waiting = False
+        if not waiting:
+            return None
+        return (
+            f"provider {provider_info.config_name!r} is not signed in; "
+            "use the credential panel's Sign in button"
+        )
+
     async def probe_provider(self, provider_info: CliProvider) -> dict[str, Any]:
         """Run one short turn through the lane and report what answered.
 
@@ -1430,29 +1471,12 @@ class ClaudeCliTransport(UpstreamTransport):
             "reachable": False,
             "ok": False,
         }
-        exchange = getattr(provider_info, "auth_exchange", None)
-        context = getattr(provider_info, "auth_context", None)
-        check = getattr(exchange, "needs_interactive_setup", None)
-        if callable(check) and context is not None:
-            try:
-                waiting = bool(await asyncio.to_thread(check, context))
-            except Exception:  # noqa: BLE001 - an unreadable status is not a verdict
-                waiting = False
-            if waiting:
-                authoritative = getattr(exchange, "setup_state_is_authoritative", None)
-                if callable(authoritative):
-                    try:
-                        waiting = bool(await asyncio.to_thread(authoritative, context))
-                    except Exception:  # noqa: BLE001 - doubt is not a verdict
-                        waiting = False
-            if waiting:
-                result["needs_sign_in"] = True
-                result["error"] = (
-                    f"provider {provider_info.config_name!r} is not signed in; "
-                    "use the credential panel's Sign in button"
-                )
-                result["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-                return result
+        waiting = await self._awaiting_sign_in(provider_info)
+        if waiting is not None:
+            result["needs_sign_in"] = True
+            result["error"] = waiting
+            result["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+            return result
         before = _lane_reading(provider_info)
         body = {
             "max_tokens": 32,
@@ -1498,16 +1522,102 @@ class ClaudeCliTransport(UpstreamTransport):
         result["elapsed_ms"] = int((time.monotonic() - started) * 1000)
         return result
 
+    # -- LaneModelCatalogue -------------------------------------------------
+
+    async def list_models(
+        self,
+        provider_info: TransportProvider,
+        path: str,
+        *,
+        timeout: float = 10.0,
+    ) -> UpstreamResponse:
+        """Read the account's model catalogue through one borrowed turn.
+
+        The CLI has no listing command and the gateway never holds its token.
+        One short turn is started with the relay in catalogue mode: the CLI
+        signs its request as usual, the relay answers it locally and borrows
+        its headers for ``GET /v1/models`` against the same upstream.  No
+        model tokens are spent, and the process stops as soon as the read
+        settles.
+
+        Args:
+            provider_info: The lane's resolved provider config.
+            path: Unused.  The lane reads its upstream's own catalogue, and
+                the path a config declares describes an HTTP host it never
+                dials.
+            timeout: A floor in seconds for the whole start-read-stop cycle.
+
+        Returns:
+            A 200 answer whose ``body`` holds the merged listing under
+            ``data``, in the server's order.
+
+        Raises:
+            UpstreamConnectionError: The lane is signed out, the CLI failed to
+                start, or the catalogue read failed.
+        """
+        provider_info = cast(CliProvider, provider_info)
+        waiting = await self._awaiting_sign_in(provider_info)
+        if waiting is not None:
+            raise UpstreamConnectionError(waiting)
+        limit = max(float(timeout), min(self._timeout, 90.0))
+        body = {
+            "max_tokens": 16,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "list the model catalogue"}],
+                }
+            ],
+        }
+        stream = await self._turn(provider_info, body, models=True)
+        relay = stream.relay
+        if relay is None:
+            await stream.close()
+            raise UpstreamConnectionError(
+                "claude_cli: the turn started without a relay"
+            )
+        # The frames are written lazily, so the turn must be driven for the
+        # CLI to send the request whose headers the relay borrows.
+        drain = asyncio.create_task(self._collect(stream))
+        try:
+            try:
+                entries = await asyncio.wait_for(relay.model_entries(), limit)
+            except (TimeoutError, asyncio.TimeoutError) as exc:
+                raise UpstreamConnectionError(
+                    f"claude_cli: the model list did not answer within {int(limit)}s"
+                ) from exc
+            except RelayError as exc:
+                raise UpstreamConnectionError(str(exc)) from exc
+        finally:
+            drain.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await drain
+            await stream.close()
+        return UpstreamResponse(
+            status_code=200, body={"data": entries}, raw_content=b""
+        )
+
     # -- turn ---------------------------------------------------------------
 
     async def _turn(
-        self, provider_info: CliProvider, body: dict[str, Any]
+        self,
+        provider_info: CliProvider,
+        body: dict[str, Any],
+        *,
+        models: bool = False,
     ) -> _CliStream:
         """Wait for a process slot, then start one CLI process.
 
         A turn beyond the provider's ``processes`` option waits here; it does not
         fail.  The slot passes to the process and is released when the turn's
         stream closes.
+
+        Args:
+            provider_info: The lane's resolved provider config.
+            body: The target-format request body.
+            models: Build the relay to read a catalogue instead of forwarding
+                the turn.  The CLI still sends its one request, because its
+                headers are the credential the catalogue read borrows.
         """
         try:
             options = parse_options(provider_info)
@@ -1516,7 +1626,9 @@ class ClaudeCliTransport(UpstreamTransport):
         gate = self._gate(provider_info, options)
         await gate.acquire()
         try:
-            return await self._start_turn(provider_info, options, body, gate)
+            return await self._start_turn(
+                provider_info, options, body, gate, models=models
+            )
         except BaseException:
             gate.release()
             raise
@@ -1527,6 +1639,8 @@ class ClaudeCliTransport(UpstreamTransport):
         options: ClaudeOptions,
         body: dict[str, Any],
         gate: asyncio.Semaphore,
+        *,
+        models: bool = False,
     ) -> _CliStream:
         """Start one CLI process and write the conversation to it."""
         system, frames = build_frames(body)
@@ -1550,6 +1664,7 @@ class ClaudeCliTransport(UpstreamTransport):
                 options.upstream,
                 timeout=self._timeout,
                 rewrite=make_restorer(body),
+                models=models,
             )
             relay_url = await relay.start()
         except RelayError as exc:

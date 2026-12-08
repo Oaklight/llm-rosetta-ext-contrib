@@ -7,7 +7,7 @@ transport sets ``ANTHROPIC_BASE_URL`` to this relay, the CLI posts its turn to
 upstream with the CLI's own headers.  The credential never leaves the proxy
 path it already had; it is copied through memory and never logged.
 
-Two jobs belong here beyond forwarding:
+Three jobs belong here beyond forwarding:
 
 * **Single-request admission.**  ``--max-turns 1`` bounds the CLI's agent
   loop, not its recovery attempts: the CLI can retry or continue on its own
@@ -18,6 +18,11 @@ Two jobs belong here beyond forwarding:
 * **Capturing the wire reading.**  The upstream status and the
   ``anthropic-ratelimit-*`` headers are kept for the quota card and the
   request log, which the CLI's own stdout does not carry reliably.
+* **Reading the catalogue.**  In models mode the CLI's one request is answered
+  locally with a 400 and the relay reads ``GET /v1/models`` itself with the
+  headers the CLI just sent, following the listing's cursor.  No model turn
+  reaches the upstream, no tokens are spent, and the credential is still the
+  one the CLI signed with.
 
 The forward honours ``https_proxy`` / ``HTTPS_PROXY`` (then ``http_proxy`` /
 ``HTTP_PROXY``) and ``no_proxy`` / ``NO_PROXY``: a proxied upstream is reached
@@ -42,6 +47,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import SplitResult, unquote, urlsplit
+
+from .model_utils import (
+    MODELS_PATH,
+    collect_model_entries,
+    models_request_headers,
+    page_query,
+)
 
 #: Where the relay forwards when the shim names no upstream.
 DEFAULT_UPSTREAM = "https://api.anthropic.com"
@@ -74,6 +86,22 @@ _REFUSAL = json.dumps(
             "message": (
                 "claude_cli: this turn already sent its upstream request; "
                 "one gateway request admits one upstream call"
+            ),
+        },
+    }
+).encode("utf-8")
+
+#: The local answer to the CLI's one turn in models mode.  The turn exists
+#: only so the CLI builds and signs a request the relay can borrow headers
+#: from; it is never forwarded, so no model tokens are spent.
+_MODELS_LOCAL_ANSWER = json.dumps(
+    {
+        "type": "error",
+        "error": {
+            "type": "invalid_request_error",
+            "message": (
+                "claude_cli: this process only reads the model list; "
+                "no model turn was requested"
             ),
         },
     }
@@ -198,6 +226,7 @@ class Relay:
         *,
         timeout: float = 300.0,
         rewrite: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        models: bool = False,
     ) -> None:
         self._upstream = urlsplit(upstream or DEFAULT_UPSTREAM)
         if (
@@ -223,6 +252,14 @@ class Relay:
         self._last_status: int | None = None
         self._last_error: str | None = None
         self.readings: list[RelayReading] = []
+        # Models mode: the CLI's one request is answered locally and the
+        # relay reads the catalogue itself, with the CLI's own headers.  No
+        # part of the turn reaches the upstream.
+        self._models = models
+        self._models_done = asyncio.Event()
+        self._models_entries: list[dict[str, Any]] = []
+        self._models_error: str | None = None
+        self._models_task: asyncio.Task[None] | None = None
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -255,6 +292,24 @@ class Relay:
                 await server.wait_closed()
             except Exception:  # noqa: BLE001 - closing must not raise
                 pass
+        task, self._models_task = self._models_task, None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001 - closing must not raise
+                pass
+        if (
+            self._models
+            and not self._models_done.is_set()
+            and self._models_error is None
+        ):
+            # A process that ended without sending its request leaves no
+            # credential to borrow; say why instead of answering an empty list.
+            self._models_error = "claude_cli: the CLI ended before it sent its request"
+        self._models_done.set()
 
     # -- serving ------------------------------------------------------------
 
@@ -320,6 +375,13 @@ class Relay:
                 await _reply(writer, 429, _REFUSAL)
             return
         # The relay's own token is not part of the upstream path.
+        if self._models:
+            # Models mode: the turn is answered here, without a model call.
+            # The relay reads the catalogue itself with the CLI's headers, so
+            # the credential is the one the CLI just signed with.
+            self._models_task = asyncio.create_task(self._query_models(headers))
+            await _reply(writer, 400, _MODELS_LOCAL_ANSWER)
+            return
         await self._forward(
             target[len(prefix) :], headers, self._rewritten(body), writer
         )
@@ -421,6 +483,124 @@ class Relay:
             except (ConnectionError, OSError):
                 pass
 
+    # -- catalogue ----------------------------------------------------------
+
+    async def model_entries(self) -> list[dict[str, Any]]:
+        """Wait for the catalogue read and return its entries.
+
+        Returns:
+            The listing's entries, one dict per model, in server order.
+
+        Raises:
+            RelayError: The read failed.  The message names the upstream's
+                status or why the request could not be built; it never
+                carries a header value.
+        """
+        if not self._models:
+            raise RelayError("claude_cli: this relay was not built for a catalogue")
+        await self._models_done.wait()
+        if self._models_error is not None:
+            raise RelayError(self._models_error)
+        return list(self._models_entries)
+
+    async def _query_models(self, headers: dict[str, str]) -> None:
+        """Read every page of the catalogue with the CLI's own headers."""
+        try:
+            selected = models_request_headers(headers)
+            self._models_entries = await collect_model_entries(
+                lambda cursor: self._read_models_page(selected, cursor)
+            )
+        except Exception as exc:  # noqa: BLE001 - a failed read is a result
+            self._models_error = str(exc) or exc.__class__.__name__
+        finally:
+            self._models_done.set()
+
+    async def _read_models_page(
+        self, headers: dict[str, str], cursor: str | None
+    ) -> dict[str, Any]:
+        """Read one listing page from the upstream."""
+        prefix = self._upstream.path.rstrip("/")
+        target = f"{prefix}{MODELS_PATH}{page_query(cursor)}"
+        return await self._get_json(target, headers)
+
+    async def _get_json(self, target: str, headers: dict[str, str]) -> dict[str, Any]:
+        """Send one GET upstream and parse its JSON answer.
+
+        The connection is the turn's own: the same proxy resolution, the same
+        TLS verification against the upstream's name.
+
+        Args:
+            target: The path and query, already prefixed with the upstream's
+                own path.
+            headers: The selected request headers, the credential included.
+
+        Returns:
+            The parsed JSON object.
+
+        Raises:
+            RelayError: The connection failed, the status is >= 400, or the
+                body is not a JSON object.
+        """
+        host = self._upstream.hostname or ""
+        port = self._upstream.port or (443 if self._upstream.scheme == "https" else 80)
+        context = (
+            ssl.create_default_context() if self._upstream.scheme == "https" else None
+        )
+        try:
+            reader, writer = await asyncio.wait_for(
+                self._connect(host, port, context), timeout=self._timeout
+            )
+        except RelayError:
+            raise
+        except (OSError, asyncio.TimeoutError) as exc:
+            raise RelayError(
+                f"claude_cli: cannot reach {host} for the model list: {exc}"
+            ) from exc
+        try:
+            forwarded = {
+                key: value
+                for key, value in headers.items()
+                if key.lower() not in _HOP_BY_HOP
+            }
+            forwarded["host"] = host
+            forwarded["accept"] = "application/json"
+            forwarded["connection"] = "close"
+            head = [f"GET {target} HTTP/1.1"]
+            head += [f"{key}: {value}" for key, value in forwarded.items()]
+            writer.write(("\r\n".join(head) + "\r\n\r\n").encode("latin-1"))
+            await writer.drain()
+
+            status_line = await _readline(reader)
+            response_headers = await _read_headers(reader)
+            try:
+                status = int(status_line.split(" ", 2)[1])
+            except (IndexError, ValueError) as exc:
+                raise RelayError(
+                    "claude_cli: the model list sent no status line"
+                ) from exc
+            raw = await _read_response_body(reader, response_headers)
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except (ConnectionError, OSError):
+                pass
+        if status >= 400:
+            detail = _error_detail(raw)
+            raise RelayError(
+                f"claude_cli: the model list answered HTTP {status}"
+                + (f": {detail}" if detail else "")
+            )
+        try:
+            body = json.loads(raw)
+        except ValueError as exc:
+            raise RelayError(
+                "claude_cli: the model list answered a non-JSON body"
+            ) from exc
+        if not isinstance(body, dict):
+            raise RelayError("claude_cli: the model list answered a non-object")
+        return body
+
     async def _connect(
         self, host: str, port: int, context: ssl.SSLContext | None
     ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
@@ -511,6 +691,40 @@ async def _readline(reader: asyncio.StreamReader) -> str:
     if not line:
         raise RelayError("claude_cli: the upstream closed before a status line")
     return line.decode("latin-1").rstrip("\r\n")
+
+
+async def _read_response_body(
+    reader: asyncio.StreamReader, headers: dict[str, str]
+) -> bytes:
+    """Read a response body by its framing; read to EOF when it declares none.
+
+    The catalogue read asks for ``connection: close``, so a body without a
+    ``Content-Length`` or chunked framing ends at EOF rather than being lost.
+    """
+    lowered = {key.lower(): value for key, value in headers.items()}
+    if "chunked" in lowered.get("transfer-encoding", "").lower():
+        return await _read_chunked(reader)
+    length = lowered.get("content-length")
+    if not length:
+        return await reader.read()
+    try:
+        size = int(length)
+    except ValueError as exc:
+        raise RelayError("claude_cli: malformed Content-Length") from exc
+    return await reader.readexactly(size) if size else b""
+
+
+def _error_detail(raw: bytes) -> str:
+    """The upstream's own error sentence, truncated, or the raw text."""
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return raw.decode("utf-8", "replace")[:200]
+    if isinstance(body, dict):
+        error = body.get("error")
+        if isinstance(error, dict) and isinstance(error.get("message"), str):
+            return error["message"][:200]
+    return ""
 
 
 async def _read_request(
