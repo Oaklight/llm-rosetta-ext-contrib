@@ -62,7 +62,7 @@ An id is looked up in this repository's latest release (`index.json`, written by
 | [`zhipu`](packages/zhipu) | Zhipu | shims `zhipu--chat_completions`, `zhipu--embedding`, `zhipu--rerank` | stable | `tier:paid` |
 <!-- extensions:end -->
 
-`antigravity` is temporarily withheld from the published index: it remains in the repository, but no release lists it.
+`antigravity` is temporarily withheld from the published index: it stays in the repository, but the current index does not list it.
 
 This table is generated from the `plugin.yaml` files by `scripts/gen_readme_table.py`; CI fails when it is stale.
 
