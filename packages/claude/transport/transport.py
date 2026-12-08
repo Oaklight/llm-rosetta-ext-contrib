@@ -1577,8 +1577,10 @@ class ClaudeCliTransport(UpstreamTransport):
                 "claude_cli: the turn started without a relay"
             )
         # The frames are written lazily, so the turn must be driven for the
-        # CLI to send the request whose headers the relay borrows.
-        drain = asyncio.create_task(self._collect(stream))
+        # CLI to send the request whose headers the relay borrows.  The drain
+        # does not close the stream: closing it closes the relay, which would
+        # cancel the catalogue read.  ``close()`` runs below, after the read.
+        drain = asyncio.create_task(self._drain_turn(stream))
         try:
             try:
                 entries = await asyncio.wait_for(relay.model_entries(), limit)
@@ -1708,6 +1710,16 @@ class ClaudeCliTransport(UpstreamTransport):
             frames,
             provider_info,
         )
+
+    async def _drain_turn(self, stream: _CliStream) -> None:
+        """Consume a turn's events without closing it.
+
+        A catalogue read finishes the CLI's turn as soon as the relay answers
+        it.  Closing the stream there would close the relay and cancel the
+        read; the caller closes it once the read settles.
+        """
+        async for _event in stream:
+            pass
 
     async def _collect(
         self, stream: _CliStream
