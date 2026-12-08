@@ -226,3 +226,39 @@ class TestListingFields:
         )
         assert (merged["source"], merged["generated_at"]) == ("contrib", "2026-11-26T00:00:00Z")
         assert "source" not in build_index.merge(None, {"a": _entry("0.1.0")})
+
+
+class TestWithdrawal:
+    def test_merge_drops_every_version_of_a_withdrawn_id(self):
+        previous = {
+            "index_version": 1,
+            "extensions": {
+                "gone": [_entry("0.1.0"), _entry("0.5.8")],
+                "kept": [_entry("1.0.0", "kept.whl")],
+            },
+        }
+        merged = build_index.merge(previous, {"a": _entry("0.1.0")}, withdrawn=["gone"])
+        assert sorted(merged["extensions"]) == ["a", "kept"]
+        assert [e["url"] for e in merged["extensions"]["kept"]] == ["kept.whl"]
+
+    def test_merge_without_withdrawn_is_unchanged(self):
+        previous = {"index_version": 1, "extensions": {"gone": [_entry("0.5.8")]}}
+        built = {"a": _entry("0.1.0")}
+        assert build_index.merge(previous, built, withdrawn=()) == build_index.merge(
+            previous, built
+        )
+        assert sorted(build_index.merge(previous, built)["extensions"]) == ["a", "gone"]
+
+    def test_every_withdrawn_id_is_a_real_extension_folder(self):
+        root = Path(__file__).resolve().parents[1]
+        for ext_id in build_index.WITHDRAWN:
+            assert (root / "packages" / ext_id / "plugin.yaml").is_file(), ext_id
+
+    def test_a_withdrawn_id_named_explicitly_builds_nothing(self, tmp_path):
+        withdrawn = sorted(build_index.WITHDRAWN)
+        if not withdrawn:
+            pytest.skip("nothing is withdrawn")
+        out = tmp_path / "dist"
+        assert build_index.main(["--relative", "--out", str(out), withdrawn[0]]) == 2
+        assert not (out / "index.json").exists()
+
