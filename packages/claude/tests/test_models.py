@@ -98,9 +98,16 @@ def _write_cli(tmp_path: Path) -> tuple[str, ...]:
 class FakeUpstream:
     """Answers a paged ``/v1/models`` and records every request it received."""
 
-    def __init__(self, pages: list[dict[str, Any]], *, status: int = 200) -> None:
+    def __init__(
+        self,
+        pages: list[dict[str, Any]],
+        *,
+        status: int = 200,
+        delay: float = 0.0,
+    ) -> None:
         self._pages = list(pages)
         self._status = status
+        self._delay = delay
         self.requests: list[dict[str, Any]] = []
         self._server: asyncio.AbstractServer | None = None
 
@@ -136,6 +143,8 @@ class FakeUpstream:
                 {"method": method, "target": target, "headers": headers, "body": body}
             )
             if method == "GET" and "/v1/models" in target:
+                if self._delay:
+                    await asyncio.sleep(self._delay)
                 payload = json.dumps(
                     self._pages.pop(0) if self._pages else {"data": []}
                 ).encode()
@@ -196,6 +205,40 @@ class TestTheCatalogue:
         assert [entry["id"] for entry in response.body["data"]] == ["m1", "m2", "m3"]
         assert [r["method"] for r in upstream.requests] == ["GET", "GET"]
         assert "after_id=m2" in upstream.requests[1]["target"]
+
+    def test_a_slow_upstream_does_not_lose_the_read(self, tmp_path):
+        """The CLI exits as soon as the relay answers; the read must outlive it.
+
+        A regression test for the race that answered an empty catalogue on any
+        upstream latency: the turn's drain closed the stream, which closed the
+        relay, which cancelled the read.
+        """
+        cli = _write_cli(tmp_path)
+
+        async def scenario() -> Any:
+            upstream = FakeUpstream(
+                [{"data": [{"id": f"m{i}"} for i in range(5)]}], delay=0.15
+            )
+            url = await upstream.start()
+            try:
+                transport = ClaudeCliTransport(timeout=30)
+                provider = _provider(cli, upstream=url)
+                return await transport.list_models(
+                    cast(TransportProvider, provider), "/models", timeout=30.0
+                )
+            finally:
+                await upstream.close()
+
+        response = asyncio.run(scenario())
+
+        assert response.status_code == 200
+        assert [entry["id"] for entry in response.body["data"]] == [
+            "m0",
+            "m1",
+            "m2",
+            "m3",
+            "m4",
+        ]
 
     def test_the_get_borrows_the_cli_headers(self, tmp_path):
         cli = _write_cli(tmp_path)

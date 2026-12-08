@@ -504,12 +504,22 @@ class Relay:
         return list(self._models_entries)
 
     async def _query_models(self, headers: dict[str, str]) -> None:
-        """Read every page of the catalogue with the CLI's own headers."""
+        """Read every page of the catalogue with the CLI's own headers.
+
+        A cancelled read is an error, not an empty catalogue: ``close()``
+        cancels this task when the turn ends first, and the host must not read
+        that as "the account has no models".
+        """
         try:
             selected = models_request_headers(headers)
             self._models_entries = await collect_model_entries(
                 lambda cursor: self._read_models_page(selected, cursor)
             )
+        except asyncio.CancelledError:
+            self._models_error = (
+                "claude_cli: the model list read was cancelled before it finished"
+            )
+            raise
         except Exception as exc:  # noqa: BLE001 - a failed read is a result
             self._models_error = str(exc) or exc.__class__.__name__
         finally:
