@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-rosetta-ext-claude"
-version = "0.1.4"
+version = "0.2.0"
 description = "llm-rosetta extension: Anthropic Claude through the official CLI (shim + transport)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -27,7 +27,7 @@ package-dir = { "llm_rosetta_ext.claude" = "." }
 packages = ["llm_rosetta_ext.claude", "llm_rosetta_ext.claude.transport"]
 
 [tool.setuptools.package-data]
-"llm_rosetta_ext.claude" = ["plugin.yaml", "provider.yaml", "llm/*/provider.yaml"]
+"llm_rosetta_ext.claude" = ["plugin.yaml", "provider.yaml", "llm/provider.yaml", "llm/*/provider.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

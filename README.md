@@ -40,7 +40,7 @@ An id is looked up in this repository's latest release (`index.json`, written by
 | Id | Name | Provides | Maturity | Tags |
 |---|---|---|---|---|
 | [`antigravity`](packages/antigravity) | Google (Antigravity) | shims `antigravity--acp` | beta | `tier:subscription`, `auth:cli` |
-| [`claude`](packages/claude) | Anthropic Claude (official CLI) | shims `claude--acp`, `claude--messages`; transport `claude_cli` | experimental | `tier:subscription`, `auth:cli` |
+| [`claude`](packages/claude) | Anthropic Claude (official CLI) | shims `claude--messages`; transport `claude_cli` | experimental | `tier:subscription`, `auth:cli` |
 | [`groq`](packages/groq) | Groq | shims `groq--chat_completions` | beta | `tier:paid` |
 | [`kilo`](packages/kilo) | Kilo | shims `kilo--chat_completions` | beta | `tier:paid` |
 | [`kilo_free`](packages/kilo_free) | Kilo (Free) | shims `kilo_free--chat_completions` | beta | `tier:free` |

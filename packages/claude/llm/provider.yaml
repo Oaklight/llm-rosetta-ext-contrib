@@ -63,9 +63,9 @@ connection:
     # rate effect is not reproduced here, so do not promise a number.
     env:
       CLAUDE_CODE_ENTRYPOINT: llm-rosetta
-      # Keep the official login in this lane's profile, as the ACP lane does.
-      # Without it the CLI reads the gateway process's ~/.claude, which may hold
-      # an API billing helper instead of the subscription login the panel shows.
+      # Keep the official login in this lane's own profile.  Without it the
+      # CLI reads the gateway process's ~/.claude, which may hold an API
+      # billing helper instead of the subscription login the panel shows.
       CLAUDE_CONFIG_DIR: "{acp_home}/claude"
     # The gateway process usually carries Anthropic billing or backend settings.
     # Claude Code gives them precedence over the stored subscription, so remove
