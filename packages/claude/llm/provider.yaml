@@ -89,6 +89,27 @@ connection:
       - CLAUDE_CODE_USE_MANTLE
       - CLAUDE_CODE_USE_GATEWAY
 
+# The plan windows the subscription carries.  A direct CLI lane has no usage
+# endpoint; Claude Code answers a zero-inference ``get_usage`` control request
+# on stdin with the same ``rate_limits`` body /api/oauth/usage returns.  The
+# probe in quota.py decodes the control_response.  Hermes' DirectSDK plugin
+# reads its quota the same way.
+#
+# The command isolates the lane's login: it unsets the API-key and cloud
+# backend overrides the gateway process may carry (they outrank the stored
+# subscription), then names the lane's own profile.  It keeps the process's
+# proxy variables, which the CLI needs to reach the usage endpoint.
+quota:
+  probe: claude-get-usage
+  local:
+    # Keep this command on one line: core's vendored YAML parser does not fold
+    # a `>-` block scalar that is a sequence item.
+    argv:
+      - sh
+      - -c
+      - unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_SMALL_FAST_MODEL ANTHROPIC_DEFAULT_OPUS_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL ANTHROPIC_DEFAULT_HAIKU_MODEL ANTHROPIC_CUSTOM_HEADERS CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD CLAUDE_CODE_USE_MANTLE CLAUDE_CODE_USE_GATEWAY CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC; CLAUDE_CONFIG_DIR="{acp_home}/claude"; export CLAUDE_CONFIG_DIR; printf '%s\n' '{"type":"control_request","request_id":"llm-rosetta-usage","request":{"subtype":"get_usage","skip_behaviors":true}}' | "{acp_argv0}" -p --input-format stream-json --output-format stream-json --verbose --tools "" --setting-sources "" --strict-mcp-config --mcp-config '{"mcpServers":{}}' --disable-slash-commands --no-session-persistence | grep -m1 '"type":"control_response"'
+    timeout: 20
+
 hint_msg:
   en: >-
     Risk: Anthropic's terms may not allow driving the CLI from another client,
