@@ -1,7 +1,7 @@
 # One manifest per extension folder.  Draft schema: see AGENTS.md.
 id: claude
 name: Anthropic Claude (official CLI)
-version: 0.1.4
+version: 0.2.0
 maturity: experimental
 tags: ["tier:subscription", "auth:cli"]
 homepage: https://github.com/Oaklight/llm-rosetta-ext-contrib/tree/main/packages/claude
@@ -9,7 +9,7 @@ requires:
   surface: 1
   ir: 1
 provides:
-  shims: ["claude--acp", "claude--messages"]
+  shims: ["claude--messages"]
   transports: ["claude_cli"]
 external:
   - name: claude
@@ -21,5 +21,5 @@ external:
       version: "2.1.299"
 platforms: ["linux", "darwin"]
 summary:
-  en: "Drives the official Claude Code CLI (ACP adapter or loopback relay) as a model lane; the gateway never holds a token. Account-ban risk: use at your own risk, preferably with a secondary account."
-  zh: "把官方 Claude Code CLI(ACP 适配器或 loopback relay)当作模型通道驱动,网关不持有令牌。有封号风险:请自负责任,建议使用小号。"
+  en: "Drives the official Claude Code CLI through a loopback relay as a model lane; the gateway never holds a token. Account-ban risk: use at your own risk, preferably with a secondary account."
+  zh: "通过 loopback relay 把官方 Claude Code CLI 当作模型通道驱动,网关不持有令牌。有封号风险:请自负责任,建议使用小号。"

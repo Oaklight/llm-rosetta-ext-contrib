@@ -1,9 +1,8 @@
 """Sign in to Claude through the Claude Code CLI.
 
-Both Claude lanes are keyless.  The ACP adapter starts Claude Code, and the
-``claude--messages`` lane runs the CLI directly; either way Claude Code
-authenticates from its own store: ``~/.claude`` by default, or
-``$CLAUDE_CONFIG_DIR`` when the provider's ``acp_env`` sets one.  A Pro/Max
+The ``claude--messages`` lane is keyless and runs the official Claude Code
+CLI directly.  Claude Code authenticates from its own store: ``~/.claude`` by
+default, or ``$CLAUDE_CONFIG_DIR`` when the provider sets one.  A Pro/Max
 subscription is written there by ``claude auth login --claudeai``;
 ``--console`` signs in for API billing instead.
 
@@ -13,22 +12,16 @@ token.  What it implements is the admin sign-in surface — start the CLI,
 return the URL it prints, write the pasted code back, then report the CLI's
 own ``auth status``.  The gateway sees no token and stores no record.
 
-The executable is the one the ACP agent will use.  The adapter pins a Claude
-Code build and installs it under the lane's ``npm_config_cache``, so that
-bundled binary is preferred: a gateway image needs Node.js and npx, not a
-global ``claude`` install, and the sign-in writes to the store the same build
-reads.  ``CLAUDE_CODE_EXECUTABLE`` in ``acp_env`` overrides it for operators
-who run a different build; otherwise ``claude`` on the gateway's ``PATH`` is
-the last resort.  Before the adapter has been installed there is no bundled
-binary and the lane must already have ``claude`` or an override, or the panel
-reports which one to install.
+The executable is the one the lane runs.  ``transport_options.argv`` names it;
+``CLAUDE_CODE_EXECUTABLE`` (in ``acp_env`` or ``transport_options.env``)
+overrides it for operators who run a different build; otherwise ``claude`` on
+the gateway's ``PATH`` is the last resort.  Without any of them the panel
+reports which install to add.
 """
 
 from __future__ import annotations
 
-import glob
 import json
-import os
 import shutil
 import threading
 import time
@@ -60,8 +53,8 @@ _STATUS_CACHE: dict[str, tuple[float, dict[str, Any] | None]] = {}
 #: what it asks for; a cloud selector (``CLAUDE_CODE_USE_BEDROCK`` and its
 #: siblings) moves the request to another provider entirely.  Any of them
 #: would make the panel's sign-in report a different account from the one the
-#: agent uses.  The shim's ``acp_env_unset`` and ``transport_options.env_unset`` declare the
-#: same names; ``tests/claude/test_registration.py`` asserts they match.
+#: agent uses.  The shim's ``transport_options.env_unset`` and the quota
+#: command's ``unset`` line declare the same names.
 CLAUDE_ENV_UNSET: tuple[str, ...] = (
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
@@ -91,8 +84,8 @@ def _transport_options(ctx: AuthContext) -> dict[str, Any]:
 def _acp_env(ctx: AuthContext) -> dict[str, str]:
     """The lane's environment: ``acp_env``, then ``transport_options.env``.
 
-    An ACP lane declares its variables in ``acp_env``; the direct CLI lane
-    declares them in ``transport_options.env``, which wins.
+    This shim declares its variables in ``transport_options.env``, which wins;
+    the merged map also serves a provider that sets ``acp_env``.
     """
     merged: dict[str, str] = {}
     for raw in ((ctx.config or {}).get("acp_env"), _transport_options(ctx).get("env")):
@@ -102,48 +95,16 @@ def _acp_env(ctx: AuthContext) -> dict[str, str]:
 
 
 def _cli_env(ctx: AuthContext) -> dict[str, str]:
-    """The sign-in CLI's environment, matching what the ACP agent receives."""
+    """The sign-in CLI's environment, matching what the lane's turns receive."""
     return subprocess_env(_acp_env(ctx), CLAUDE_ENV_UNSET)
-
-
-#: The npx cache the shim gives the adapter holds one directory per install,
-#: and the SDK publishes its CLI in a platform package there.
-_BUNDLED_CLI_GLOBS = (
-    "_npx/*/node_modules/@anthropic-ai/claude-agent-sdk-*/claude",
-    "_npx/*/node_modules/@anthropic-ai/claude-agent-sdk-*/claude.exe",
-)
-
-
-def _bundled_executable(ctx: AuthContext) -> str:
-    """The Claude Code build the adapter installed in the lane's npm cache.
-
-    The adapter is started with ``npm_config_cache={acp_home}/npm``, so this is
-    the binary that will serve the lane's requests.  Its credential store is
-    the same ``CLAUDE_CONFIG_DIR``.  Empty when the adapter has not run yet.
-    """
-    cache = _acp_env(ctx).get("npm_config_cache")
-    if not cache:
-        return ""
-    newest: tuple[float, str] | None = None
-    for pattern in _BUNDLED_CLI_GLOBS:
-        for path in glob.glob(os.path.join(cache, pattern)):
-            if not os.access(path, os.X_OK):
-                continue
-            try:
-                modified = os.stat(path).st_mtime
-            except OSError:
-                continue
-            if newest is None or modified > newest[0]:
-                newest = (modified, path)
-    return newest[1] if newest else ""
 
 
 def _executable(ctx: AuthContext) -> str:
     """The Claude Code binary to drive, or a clear operator-facing error.
 
-    An ACP lane names its build with ``CLAUDE_CODE_EXECUTABLE``; a direct CLI
-    lane names it with ``transport_options.argv``.  Both must sign in with the binary that
-    will serve the lane, or the panel writes a profile the lane never reads.
+    ``transport_options.argv`` names the binary the lane runs;
+    ``CLAUDE_CODE_EXECUTABLE`` overrides it.  The sign-in must drive that
+    binary, or the panel writes a profile the lane never reads.
     """
     custom = _acp_env(ctx).get("CLAUDE_CODE_EXECUTABLE")
     if custom:
@@ -151,27 +112,20 @@ def _executable(ctx: AuthContext) -> str:
     declared = _declared_command(ctx)
     if declared:
         return declared
-    bundled = _bundled_executable(ctx)
-    if bundled:
-        return bundled
     found = shutil.which("claude")
     if found:
         return found
     raise AuthExchangeError(
-        "no Claude Code CLI is available for the admin sign-in: the adapter "
-        "has not been installed in this lane's npm cache yet, and `claude` is "
-        "not on the gateway's PATH.  Send one request through the lane first, "
-        "or install Claude Code, or set CLAUDE_CODE_EXECUTABLE in this "
-        "provider's acp_env"
+        "no Claude Code CLI is available for the admin sign-in: `claude` is "
+        "not on the gateway's PATH.  Install Claude Code, or set "
+        "CLAUDE_CODE_EXECUTABLE in this provider's transport_options.env"
     )
 
 
 def _declared_command(ctx: AuthContext) -> str:
-    """The direct CLI lane's command, when the provider declares one.
+    """The lane's command from ``transport_options.argv``, or ``""``.
 
-    The ACP lane names its build with ``CLAUDE_CODE_EXECUTABLE`` in
-    ``acp_env``.  The ``claude--messages`` lane names the same build with
-    ``transport_options.argv``; the admin sign-in must drive that binary, not whichever
+    The admin sign-in must drive the binary the lane runs, not whichever
     ``claude`` happens to be on the gateway's ``PATH``.
     """
     raw = _transport_options(ctx).get("argv")
