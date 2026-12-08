@@ -8,6 +8,8 @@ Anthropic Claude through the vendor's own CLI. One shim, one transport:
 
 The lane leaves the credential in the CLI's own login store. Sign in on the gateway host with `claude auth login --claudeai`.
 
+The plan windows are read without a model turn: the shim's `quota.local` command sends a `get_usage` control request to the CLI, and `llm/quota.py` decodes its `rate_limits` answer.
+
 **Risk:** Anthropic's terms may not allow driving its CLI from another client.
 Account suspension is possible. Use this lane at your own risk, and
 preferably with a secondary account.

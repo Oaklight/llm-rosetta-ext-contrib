@@ -1,7 +1,7 @@
 """The claude extension's shim tree after the ACP lane was removed.
 
 The tree is data, not importable code: parse the YAML and assert the facts the
-gateway reads (the shim name and the manifest's declarations).
+gateway reads (shim names, the quota probe and the command it runs).
 """
 
 from __future__ import annotations
@@ -28,13 +28,49 @@ def test_only_the_direct_cli_lane_is_declared():
     assert plugin["provides"]["transports"] == ["claude_cli"]
 
 
-def test_the_leaf_keeps_its_name():
-    """The shim name stays ``claude--messages`` at the one-lane tree path."""
+def test_the_leaf_keeps_its_name_and_declares_the_usage_probe():
+    """The shim name stays ``claude--messages``; quota rides on ``get_usage``."""
     leaf = _yaml(_LEAF)
 
     assert leaf["name"] == "claude--messages"
     assert leaf["model_type"] == "llm"
     assert leaf["format"] == "messages"
+    quota = leaf["quota"]
+    assert quota["probe"] == "claude-get-usage"
+    argv = quota["local"]["argv"]
+    assert argv[0:2] == ["sh", "-c"]
+    command = argv[2]
+    assert "{acp_argv0}" in command
+    assert "{acp_home}/claude" in command
+    assert "get_usage" in command
+    assert '"type":"control_response"' in command
+    assert "unset ANTHROPIC_API_KEY" in command
+    assert "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" in command
+    assert 0 < quota["local"]["timeout"] <= 30
+
+
+def test_the_shim_loader_reads_the_command():
+    """Core's loader uses a vendored parser: pin the shape it must see.
+
+    A ``>-`` block scalar inside ``argv`` is mis-read by that parser, so the
+    command must stay a plain scalar on one line.
+    """
+    from llm_rosetta._vendor.yaml import load as loader_yaml
+
+    leaf = loader_yaml(_LEAF.read_text(encoding="utf-8"))
+    local = leaf["quota"]["local"]
+
+    assert len(local["argv"]) == 3
+    assert local["argv"][2].startswith("unset ANTHROPIC_API_KEY")
+    assert local["argv"][2].endswith('grep -m1 \'"type":"control_response"\'')
+    assert local["timeout"] == 20
+
+
+def test_the_probe_ships_beside_the_leaf():
+    quota_module = _FOLDER / "llm" / "quota.py"
+
+    assert quota_module.is_file()
+    assert 'id = "claude-get-usage"' in quota_module.read_text(encoding="utf-8")
 
 
 def test_the_manifest_and_project_versions_agree():
