@@ -21,6 +21,12 @@ ones forward: ``--previous`` is the last release's ``index.json``, and an entry
 whose version this run did not rebuild is kept as it was (its URL already points
 at the release that holds that wheel).
 
+An extension can stay in the repository but be withheld from publication.
+``WITHDRAWN`` names such ids: this run never builds them, even when one is named
+explicitly, and ``merge`` drops the id from the earlier index too, so the
+versions published before the withdrawal are not installable either.  To publish
+the extension again, remove its id from ``WITHDRAWN``.
+
 Needs an llm-rosetta core that has ``llm_rosetta.extensions`` on ``PYTHONPATH``
 or installed.  Run from the repo root::
 
@@ -42,6 +48,7 @@ import re
 import subprocess
 import sys
 import zipfile
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -50,6 +57,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _wheel import BuildError, build_wheel  # noqa: E402
 
 INDEX_VERSION = 1
+
+#: Extensions kept in the repository but not published.  A wheel that is not
+#: published must not stay in the index either, so ``merge`` also drops the id
+#: from the previous release.  Reinstating one means removing its id here.
+WITHDRAWN: dict[str, str] = {
+    "antigravity": "temporarily withheld from publication; the extension stays in the repository",
+}
 
 #: A vendor-level ``logo:`` line (no indentation: lane files nest theirs).
 _LOGO_RE = re.compile(r"^logo:\s*(.+?)\s*$", re.MULTILINE)
@@ -159,16 +173,24 @@ def merge(
     *,
     source: str = "",
     generated_at: str = "",
+    withdrawn: Iterable[str] = (),
 ) -> dict:
     """Combine the earlier index with this run's entries (this run wins).
 
-    The header is this run's: ``source`` and ``generated_at`` when given.
+    The header is this run's: ``source`` and ``generated_at`` when given.  An id
+    in ``withdrawn`` never appears in the document, and none of its earlier
+    versions are carried forward.
     """
+    drop = set(withdrawn)
     extensions: dict[str, list[dict]] = {}
     if previous:
         for ext_id, entries in previous.get("extensions", {}).items():
+            if ext_id in drop:
+                continue
             extensions[ext_id] = list(entries)
     for ext_id, entry in built.items():
+        if ext_id in drop:
+            continue
         kept = [e for e in extensions.get(ext_id, []) if e["version"] != entry["version"]]
         extensions[ext_id] = [*kept, entry]
     for entries in extensions.values():
@@ -196,11 +218,14 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     out = Path(args.out)
-    folders = [
-        p
-        for p in sorted((ROOT / "packages").iterdir())
-        if (p / "plugin.yaml").is_file() and (not args.ids or p.name in args.ids)
-    ]
+    folders = []
+    for p in sorted((ROOT / "packages").iterdir()):
+        if not (p / "plugin.yaml").is_file() or (args.ids and p.name not in args.ids):
+            continue
+        if p.name in WITHDRAWN:
+            print(f"withheld {p.name}: {WITHDRAWN[p.name]}")
+            continue
+        folders.append(p)
     if not folders:
         print("no extension selected", file=sys.stderr)
         return 2
@@ -223,6 +248,7 @@ def main(argv: list[str]) -> int:
         built,
         source=args.source or default_source(),
         generated_at=timestamp(),
+        withdrawn=WITHDRAWN,
     )
     from llm_rosetta.extensions import parse_index
 
