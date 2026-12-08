@@ -10,13 +10,17 @@ The lane leaves the credential in the CLI's own login store. Sign in on the gate
 
 The plan windows are read without a model turn: the shim's `quota.local` command sends a `get_usage` control request to the CLI, and `llm/quota.py` decodes its `rate_limits` answer.
 
+## Model list
+
+The admin panel's **Fetch models** asks the lane for the account's catalogue.
+The CLI has no listing command, so the transport starts one short turn in
+catalogue mode: the CLI signs its request as usual, the relay answers it
+locally and reuses its headers for `GET /v1/models`, paging with `after_id`.
+No model tokens are spent, and the CLI is stopped as soon as the read settles.
+The list follows the signed-in account.
+
 **Risk:** Anthropic's terms may not allow driving its CLI from another client.
 Account suspension is possible. Use this lane at your own risk, and
 preferably with a secondary account.
 
 Maturity: experimental. Moved here from `llm-rosetta-shim-contrib/providers/claude` and `llm-rosetta-plugins-contrib/plugins/claude-cli`.
-
-## Status of this copy
-
-- `auth.py` still imports `llm_rosetta_shim_contrib._vendor_cli`, which does not exist in this repo. The helper has to move to core or be vendored here (open item in the repo README).
-- `tests/test_transport.py` was renamed from the plugin's tests and has not been run here. It needs a core that ships `llm_rosetta.contracts.transport`.
