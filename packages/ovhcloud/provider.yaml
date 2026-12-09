@@ -1,5 +1,5 @@
 # Vendor manifest: the defaults every ovhcloud shim shares.
 # A leaf inherits every field here and may override any of them.
 group_label: OVHcloud
-logo: https://cdn.simpleicons.org/ovh
+logo: https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/ovh.svg
 connection: {}

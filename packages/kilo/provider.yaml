@@ -3,7 +3,7 @@
 # this leaf always authenticates: a provider on it without a key is refused
 # rather than silently sent upstream unauthenticated.
 group_label: Kilo
-logo: https://kilo.ai/favicon/favicon.svg
+logo: https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@latest/icons/kilocode.svg
 connection:
   base_url: https://api.kilo.ai/api/gateway
   api_key_env: KILO_API_KEY
