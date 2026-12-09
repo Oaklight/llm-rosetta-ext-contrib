@@ -1,25 +1,41 @@
-"""Write the extension table of README.md from the plugin.yaml files.
+"""Write the extension table of README.md from the manifest files.
 
 The table sits between ``<!-- extensions:start -->`` and
 ``<!-- extensions:end -->``.  ``python scripts/gen_readme_table.py`` rewrites
 it; ``--check`` exits 1 when the committed table is stale, which is what CI runs,
-so the table can never drift from the manifests.
+so the table can never drift from the manifests.  The columns come from
+``plugin.yaml``; the mark comes from the vendor ``logo:`` of ``provider.yaml``.
 """
 
 from __future__ import annotations
 
+import html
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import _plugin_text  # noqa: E402
+import _plugin_text
 
 ROOT = Path(__file__).resolve().parent.parent
 START, END = "<!-- extensions:start -->", "<!-- extensions:end -->"
+LOGO_RE = re.compile(r"^logo:\s*(.+?)\s*$", re.MULTILINE)
+
+
+def vendor_logo(folder: Path) -> str | None:
+    """The vendor-level ``logo:`` of a shim tree, if the folder has one."""
+    manifest = folder / "provider.yaml"
+    if not manifest.is_file():
+        return None
+    match = LOGO_RE.search(manifest.read_text(encoding="utf-8"))
+    return match.group(1).strip("\"'") if match else None
 
 
 def table() -> str:
-    rows = ["| Id | Name | Provides | Maturity | Tags |", "|---|---|---|---|---|"]
+    rows = [
+        "| Logo | Id | Name | Provides | Maturity | Tags |",
+        "|---|---|---|---|---|---|",
+    ]
     for folder in sorted((ROOT / "packages").iterdir()):
         if not (folder / "plugin.yaml").is_file():
             continue
@@ -32,8 +48,14 @@ def table() -> str:
                 "transport " + ", ".join(f"`{s}`" for s in info["transports"])
             )
         tags = ", ".join(f"`{t}`" for t in info["tags"])
+        logo = vendor_logo(folder)
+        mark = (
+            f'<img src="{html.escape(logo, quote=True)}" alt="" width="20" height="20">'
+            if logo
+            else "—"
+        )
         rows.append(
-            f"| [`{info['id']}`](packages/{folder.name}) | {info['name']} | "
+            f"| {mark} | [`{info['id']}`](packages/{folder.name}) | {info['name']} | "
             f"{'; '.join(provides)} | {info['maturity']} | {tags} |"
         )
     return "\n".join(rows)

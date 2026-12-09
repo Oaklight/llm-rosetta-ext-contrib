@@ -37,34 +37,34 @@ An id is looked up in this repository's latest release (`index.json`, written by
 ## Extensions
 
 <!-- extensions:start -->
-| Id | Name | Provides | Maturity | Tags |
-|---|---|---|---|---|
-| [`antigravity`](packages/antigravity) | Google (Antigravity) | shims `antigravity--acp` | beta | `tier:subscription`, `auth:cli` |
-| [`claude`](packages/claude) | Anthropic Claude (official CLI) | shims `claude--messages`; transport `claude_cli` | experimental | `tier:subscription`, `auth:cli` |
-| [`groq`](packages/groq) | Groq | shims `groq--chat_completions` | beta | `tier:paid` |
-| [`kilo`](packages/kilo) | Kilo | shims `kilo--chat_completions` | beta | `tier:paid` |
-| [`kilo_free`](packages/kilo_free) | Kilo (Free) | shims `kilo_free--chat_completions` | beta | `tier:free` |
-| [`llm7`](packages/llm7) | LLM7.io | shims `llm7--chat_completions` | beta | `tier:free` |
-| [`modelscope`](packages/modelscope) | ModelScope | shims `modelscope--chat_completions` | beta | `tier:paid` |
-| [`moonshot`](packages/moonshot) | Moonshot | shims `moonshot--chat_completions` | stable | `tier:paid` |
-| [`nvidia`](packages/nvidia) | NVIDIA | shims `nvidia--chat_completions` | beta | `tier:paid` |
-| [`openai_chatgpt`](packages/openai_chatgpt) | OpenAI (ChatGPT plan) | shims `openai_chatgpt--open_responses` | beta | `tier:subscription`, `auth:oauth` |
-| [`opencode`](packages/opencode) | OpenCode | shims `opencode--chat_completions`, `opencode--messages`, `opencode--open_responses` | beta | `tier:subscription`, `tier:paid` |
-| [`opencode_zen_free`](packages/opencode_zen_free) | OpenCode Zen | shims `opencode_zen_free--chat_completions` | beta | `tier:free` |
-| [`opendesign`](packages/opendesign) | OpenDesign | shims `opendesign--chat_completions`, `opendesign--messages`, `opendesign--open_responses` | beta | `tier:subscription`, `auth:device` |
-| [`openrouter`](packages/openrouter) | OpenRouter | shims `openrouter--chat_completions`, `openrouter--messages`, `openrouter--open_responses`, `openrouter--rerank` | beta | `tier:paid` |
-| [`ovhcloud`](packages/ovhcloud) | OVHcloud | shims `ovhcloud--chat_completions` | beta | `tier:free` |
-| [`qwen`](packages/qwen) | Qwen | shims `qwen--chat_completions` | stable | `tier:paid` |
-| [`siliconflow`](packages/siliconflow) | SiliconFlow | shims `siliconflow--chat_completions`, `siliconflow--embedding`, `siliconflow--rerank` | beta | `tier:paid` |
-| [`volcengine`](packages/volcengine) | Volcengine | shims `volcengine--chat_completions`, `volcengine--embedding`, `volcengine--open_responses` | stable | `tier:paid` |
-| [`xai`](packages/xai) | xAI | shims `xai--chat_completions` | stable | `tier:paid` |
-| [`zai`](packages/zai) | Z.ai | shims `zai--chat_completions`, `zai--embedding`, `zai--messages`, `zai--rerank` | stable | `tier:paid` |
-| [`zhipu`](packages/zhipu) | Zhipu | shims `zhipu--chat_completions`, `zhipu--embedding`, `zhipu--rerank` | stable | `tier:paid` |
+| Logo | Id | Name | Provides | Maturity | Tags |
+|---|---|---|---|---|---|
+| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/antigravity-color.svg" alt="" width="20" height="20"> | [`antigravity`](packages/antigravity) | Google (Antigravity) | shims `antigravity--acp` | beta | `tier:subscription`, `auth:cli` |
+| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/claude-color.svg" alt="" width="20" height="20"> | [`claude`](packages/claude) | Anthropic Claude (official CLI) | shims `claude--messages`; transport `claude_cli` | experimental | `tier:subscription`, `auth:cli` |
+| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@latest/icons/groq.svg" alt="" width="20" height="20"> | [`groq`](packages/groq) | Groq | shims `groq--chat_completions` | beta | `tier:paid` |
+| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@latest/icons/kilocode.svg" alt="" width="20" height="20"> | [`kilo`](packages/kilo) | Kilo | shims `kilo--chat_completions` | beta | `tier:paid` |
+| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@latest/icons/kilocode.svg" alt="" width="20" height="20"> | [`kilo_free`](packages/kilo_free) | Kilo (Free) | shims `kilo_free--chat_completions` | beta | `tier:free` |
+| — | [`llm7`](packages/llm7) | LLM7.io | shims `llm7--chat_completions` | beta | `tier:free` |
+| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/modelscope-color.svg" alt="" width="20" height="20"> | [`modelscope`](packages/modelscope) | ModelScope | shims `modelscope--chat_completions` | beta | `tier:paid` |
+| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/moonshot.svg" alt="" width="20" height="20"> | [`moonshot`](packages/moonshot) | Moonshot | shims `moonshot--chat_completions` | stable | `tier:paid` |
+| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/nvidia-color.svg" alt="" width="20" height="20"> | [`nvidia`](packages/nvidia) | NVIDIA | shims `nvidia--chat_completions` | beta | `tier:paid` |
+| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/openai.svg" alt="" width="20" height="20"> | [`openai_chatgpt`](packages/openai_chatgpt) | OpenAI (ChatGPT plan) | shims `openai_chatgpt--open_responses` | beta | `tier:subscription`, `auth:oauth` |
+| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/opencode.svg" alt="" width="20" height="20"> | [`opencode`](packages/opencode) | OpenCode | shims `opencode--chat_completions`, `opencode--messages`, `opencode--open_responses` | beta | `tier:subscription`, `tier:paid` |
+| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/opencode.svg" alt="" width="20" height="20"> | [`opencode_zen_free`](packages/opencode_zen_free) | OpenCode Zen | shims `opencode_zen_free--chat_completions` | beta | `tier:free` |
+| <img src="https://cdn.jsdelivr.net/gh/Oaklight/llm-rosetta-ext-contrib@main/packages/opendesign/assets/opendesign.svg" alt="" width="20" height="20"> | [`opendesign`](packages/opendesign) | OpenDesign | shims `opendesign--chat_completions`, `opendesign--messages`, `opendesign--open_responses` | beta | `tier:subscription`, `auth:device` |
+| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/openrouter-color.svg" alt="" width="20" height="20"> | [`openrouter`](packages/openrouter) | OpenRouter | shims `openrouter--chat_completions`, `openrouter--messages`, `openrouter--open_responses`, `openrouter--rerank` | beta | `tier:paid` |
+| <img src="https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/ovh.svg" alt="" width="20" height="20"> | [`ovhcloud`](packages/ovhcloud) | OVHcloud | shims `ovhcloud--chat_completions` | beta | `tier:free` |
+| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/qwen-color.svg" alt="" width="20" height="20"> | [`qwen`](packages/qwen) | Qwen | shims `qwen--chat_completions` | stable | `tier:paid` |
+| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/siliconcloud-color.svg" alt="" width="20" height="20"> | [`siliconflow`](packages/siliconflow) | SiliconFlow | shims `siliconflow--chat_completions`, `siliconflow--embedding`, `siliconflow--rerank` | beta | `tier:paid` |
+| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/volcengine-color.svg" alt="" width="20" height="20"> | [`volcengine`](packages/volcengine) | Volcengine | shims `volcengine--chat_completions`, `volcengine--embedding`, `volcengine--open_responses` | stable | `tier:paid` |
+| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/xai.svg" alt="" width="20" height="20"> | [`xai`](packages/xai) | xAI | shims `xai--chat_completions` | stable | `tier:paid` |
+| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/zai.svg" alt="" width="20" height="20"> | [`zai`](packages/zai) | Z.ai | shims `zai--chat_completions`, `zai--embedding`, `zai--messages`, `zai--rerank` | stable | `tier:paid` |
+| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/zhipu-color.svg" alt="" width="20" height="20"> | [`zhipu`](packages/zhipu) | Zhipu | shims `zhipu--chat_completions`, `zhipu--embedding`, `zhipu--rerank` | stable | `tier:paid` |
 <!-- extensions:end -->
 
 `antigravity` is temporarily withheld from the published index: it stays in the repository, but the current index does not list it.
 
-This table is generated from the `plugin.yaml` files by `scripts/gen_readme_table.py`; CI fails when it is stale.
+This table is generated from the `plugin.yaml` files and each vendor `provider.yaml` logo by `scripts/gen_readme_table.py`; CI fails when it is stale.
 
 ## Status
 
