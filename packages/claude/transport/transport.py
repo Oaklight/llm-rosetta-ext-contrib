@@ -666,9 +666,10 @@ def make_restorer(
     whose message count does not come back as it was sent keeps the messages
     the CLI produced, which costs the cached prefix but never the answer.
     Two parts are not optional even then: the CLI's ``role: "system"``
-    annotations are always dropped (the API accepts only ``user`` and
-    ``assistant``, and their one-hour breakpoint may not follow the host's
-    five-minute one), and the breakpoint budget is always enforced.  Tool
+    annotations are always dropped (its stdin replay cannot carry a system
+    role either, so every one in its body is its own bookkeeping, and their
+    one-hour breakpoint may not follow the host's five-minute one), and the
+    breakpoint budget is always enforced.  Tool
     injection is independent of that check — a reshaped history is still a
     turn whose tools must reach the model.
 

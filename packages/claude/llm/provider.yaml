@@ -19,6 +19,11 @@
 # restores the host's tools, and moves the cache breakpoint onto the turn's
 # last block.  The host's max_tokens, thinking and context_management travel
 # in the CLI's extra body; output_config.effort travels as --effort.
+# A mid-conversation system message is replayed as a user turn carrying the
+# same <system>...</system> envelope core's hoist transform writes: the CLI's
+# stdin takes only user and assistant frames (measured on 2.1.299, a system
+# frame is dropped silently and a system role is refused), so the envelope is
+# what keeps its position and text without pretending the role survived.
 # Measured on CLI 2.1.299: in a four-turn conversation with a ~7k-token system
 # prompt, turns two to four each read the same 6,838-token prefix from cache —
 # 69% of the probe's input tokens.  (Prompt caching only engages above the
