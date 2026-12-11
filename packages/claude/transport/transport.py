@@ -97,6 +97,11 @@ class ClaudeOptions:
         fallbacks: Model ids the API may answer from when the requested model
             refuses (Anthropic's server-side fallback).  Empty leaves the
             request as the CLI built it.
+        system_prompt: Where the host's system prompt goes.  ``default_system``
+            keeps the CLI's own prompt and appends the host's to it;
+            ``system_reminder`` keeps the CLI's prompt and puts the host's text
+            in the first user turn as a ``<system-reminder>`` block.  The CLI's
+            stdin has no system role, so neither mode replays one.
     """
 
     argv: tuple[str, ...] | None = None
@@ -106,6 +111,11 @@ class ClaudeOptions:
     upstream: str | None = None
     processes: int = 1
     fallbacks: tuple[str, ...] = ()
+    system_prompt: str = "system_reminder"
+
+
+#: Where a lane puts the host's system prompt.
+_SYSTEM_PROMPT_MODES = frozenset({"default_system", "system_reminder"})
 
 
 def parse_options(provider_info: TransportProvider) -> ClaudeOptions:
@@ -135,6 +145,7 @@ def parse_options(provider_info: TransportProvider) -> ClaudeOptions:
         "upstream",
         "processes",
         "fallbacks",
+        "system_prompt",
     }
     unknown = sorted(set(raw) - known)
     if unknown:
@@ -209,6 +220,13 @@ def parse_options(provider_info: TransportProvider) -> ClaudeOptions:
             f"ids, got {fallbacks!r}"
         )
 
+    system_prompt = raw.get("system_prompt", "system_reminder")
+    if not isinstance(system_prompt, str) or system_prompt not in _SYSTEM_PROMPT_MODES:
+        raise ClaudeOptionsError(
+            f"Provider '{name}': system_prompt must be one of "
+            f"{', '.join(sorted(_SYSTEM_PROMPT_MODES))}, got {system_prompt!r}"
+        )
+
     return ClaudeOptions(
         argv=tuple(argv) if argv else None,
         args=tuple(args or ()),
@@ -217,6 +235,7 @@ def parse_options(provider_info: TransportProvider) -> ClaudeOptions:
         upstream=upstream,
         processes=processes,
         fallbacks=tuple(fallbacks or ()),
+        system_prompt=system_prompt,
     )
 
 
@@ -656,6 +675,7 @@ def make_restorer(
     expected: int | None = None,
     first: list[Any] | None = None,
     queried: list[Any] | None = None,
+    system_reminder: str = "",
 ) -> Callable[[dict[str, Any]], dict[str, Any]]:
     """Build the rewrite that puts the host's conversation and tools back.
 
@@ -705,6 +725,10 @@ def make_restorer(
             context native puts at the start of a fresh replay.
         queried: The blocks of the turn's frame, used to find and drop the
             CLI's prepended context.  ``None`` leaves the prefix alone.
+        system_reminder: The host's system text to prepend to the first user
+            turn as a ``<system-reminder>`` block, or ``""`` to leave the
+            turn alone.  This is the lane's system door: the CLI's stdin has
+            no system role, and a mid-conversation one is not replayed.
 
     Returns:
         A function from the CLI's parsed request body to the body to forward.
@@ -741,9 +765,61 @@ def make_restorer(
             body = {**body, "tools": _without_cache_control(host_tools)}
             if host_choice is not None:
                 body["tool_choice"] = host_choice
+        if system_reminder:
+            body = _with_system_reminder(body, system_reminder)
         return body
 
     return restore
+
+
+def _with_system_reminder(body: dict[str, Any], reminder: str) -> dict[str, Any]:
+    """Prepend the host's system text to the first user turn as a reminder.
+
+    The CLI's stdin has no system role, and this lane's history cannot replay
+    a mid-conversation one.  A ``<system-reminder>`` text block is the shape
+    the CLI itself uses for its context, and the API accepts it as user
+    content; it goes before the user's own text so the instruction precedes
+    the turn it applies to.
+
+    Args:
+        body: The forwarded body, after the conversation was restored.
+        reminder: The host's system text.
+
+    Returns:
+        The body with the reminder block, or *body* unchanged when it has no
+        user turn.
+    """
+    messages = body.get("messages")
+    if not isinstance(messages, list):
+        return body
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            content = [{"type": "text", "text": content}]
+        elif isinstance(content, list):
+            content = list(content)
+        else:
+            content = []
+        content.insert(
+            0,
+            {
+                "type": "text",
+                "text": f"<system-reminder>\n{reminder}\n</system-reminder>",
+            },
+        )
+        updated = dict(message)
+        updated["content"] = content
+        return {
+            **body,
+            "messages": [
+                *messages[:index],
+                updated,
+                *messages[index + 1 :],
+            ],
+        }
+    return body
 
 
 def _without_cache_control(tools: list[Any]) -> list[Any]:
@@ -770,7 +846,9 @@ def _native_body_extras(body: dict[str, Any]) -> dict[str, Any]:
     """The host request fields the CLI accepts through its extra body.
 
     The host's own ``messages`` and ``system`` have separate doors: the replay
-    frames and ``--system-prompt-file``.  Tools travel on the relay rewrite.
+    frames, and — for the system text — the lane's ``system_prompt`` mode,
+    which either appends it after the CLI's prompt or rides the first user
+    turn as a ``<system-reminder>``.  Tools travel on the relay rewrite.
     What remains is the generation contract — the output budget, the thinking
     block shape, the effort level and the context-management edits — which the
     CLI would otherwise replace with its own defaults.
@@ -805,7 +883,7 @@ def _max_output_tokens(extras: dict[str, Any]) -> int | None:
 def _spawn_argv(
     options: ClaudeOptions,
     session_id: str,
-    system_path: str,
+    system_path: str | None,
     model: str,
     settings_path: str,
     effort: str | None = None,
@@ -815,9 +893,10 @@ def _spawn_argv(
     Args:
         options: The lane's validated options.
         session_id: The conversation's CLI session id.
-        system_path: File the system prompt was written to.  The file is
-            written even for an empty prompt, so the CLI's own system prompt
-            is never injected.
+        system_path: File to append to the CLI's own system prompt with
+            ``--append-system-prompt-file``, or ``None`` to leave the CLI's
+            prompt alone.  Only ``default_system`` passes a path; no mode
+            replaces the CLI's prompt, and the CLI's stdin has no system role.
         model: The model the client named, when it named one.
         settings_path: The private settings file that pins the relay URL.
         effort: The host's effort level, when it named one.  It is placed
@@ -852,7 +931,8 @@ def _spawn_argv(
         "dontAsk",
         "--no-session-persistence",
     ]
-    argv += ["--system-prompt-file", system_path]
+    if system_path is not None:
+        argv += ["--append-system-prompt-file", system_path]
     if model:
         argv += ["--model", model]
     argv += ["--settings", settings_path]
@@ -1946,12 +2026,19 @@ class ClaudeCliTransport(UpstreamTransport):
         system, frames = build_frames(body)
         session_id = conversation_session_id(system, frames)
         workdir = tempfile.mkdtemp(prefix="llm-rosetta-claude-cli-")
-        # The file is written even when the host sent no system prompt: an
-        # empty prompt replaces the CLI's own, so its agent instructions are
-        # never injected into a model lane.
-        system_path = os.path.join(workdir, "system.md")
-        with open(system_path, "w", encoding="utf-8") as handle:
-            handle.write(system)
+        # The host prompt has two doors, and neither is the CLI's stdin system
+        # role.  ``default_system`` appends it after the CLI's own prompt (the
+        # file the CLI reads); ``system_reminder`` leaves the CLI prompt alone
+        # and the relay prepends the text to the first user turn as a
+        # ``<system-reminder>`` block.
+        append_system = options.system_prompt == "default_system" and bool(
+            system.strip()
+        )
+        reminder = system.strip() if options.system_prompt == "system_reminder" else ""
+        system_path = os.path.join(workdir, "system.md") if append_system else None
+        if system_path is not None:
+            with open(system_path, "w", encoding="utf-8") as handle:
+                handle.write(system)
         first_user = next(
             (
                 frame["message"]["content"]
@@ -1983,6 +2070,7 @@ class ClaudeCliTransport(UpstreamTransport):
                     expected=len(frames),
                     first=first_user,
                     queried=frames[-1]["message"]["content"],
+                    system_reminder=reminder,
                 ),
                 fallbacks=options.fallbacks,
                 models=models,

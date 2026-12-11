@@ -154,6 +154,20 @@ connection:
     # refuses (e.g. `reasoning_extraction`).  Empty by default; a caller's own
     # `fallbacks` list, if one ever reaches the lane, wins.
     # fallbacks: [claude-sonnet-5-5]
+    #
+    # Where the host's system prompt goes.  The CLI's stdin has no system role
+    # (measured on 2.1.299: a system frame is dropped and a system role is
+    # refused), so the text cannot ride the replay.  Two doors remain, and
+    # neither replaces the CLI's own agent prompt:
+    #   default_system   --append-system-prompt-file: the host's text follows
+    #                    the CLI's prompt, in the system field.
+    #   system_reminder  the CLI prompt is untouched; the relay prepends the
+    #                    host's text to the first user turn as a
+    #                    <system-reminder> block (the shape the CLI itself uses
+    #                    for its context).
+    # The default is system_reminder: it leaves the vendor's prompt byte-for-
+    # byte and keeps the host's instruction in the first user turn.
+    system_prompt: system_reminder
 
 # The plan windows the subscription carries.  A direct CLI lane has no usage
 # endpoint; Claude Code answers a zero-inference ``get_usage`` control request

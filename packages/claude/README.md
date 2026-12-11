@@ -19,6 +19,21 @@ locally and reuses its headers for `GET /v1/models`, paging with `after_id`.
 No model tokens are spent, and the CLI is stopped as soon as the read settles.
 The list follows the signed-in account.
 
+## Lane options
+
+`transport_options` is read and validated by the transport; a provider entry
+may override any key. The shim documents each option beside its default:
+
+| Option | What it does |
+|---|---|
+| `argv` | The CLI command (default `claude`). A provider may point at another install. |
+| `args` | Extra CLI arguments; the shim loads the lane's own `--setting-sources user`. |
+| `env`, `env_unset` | Environment overrides and removals. The shim removes the gateway process's Anthropic billing variables. |
+| `upstream` | Send the turn through an organization gateway instead of Anthropic's API. |
+| `processes` | Turns that may run at once (default 1; each costs ~250 MB). |
+| `fallbacks` | Model ids the API may answer from when the requested model refuses (Anthropic's server-side-fallback beta). Empty by default. |
+| `system_prompt` | `system_reminder` (default) keeps the CLI's prompt and prepends the host's system text to the first user turn as a `<system-reminder>`; `default_system` appends it after the CLI's prompt with `--append-system-prompt-file`. No mode replaces the CLI's prompt, and the CLI's stdin cannot replay a system role. |
+
 **Risk:** Anthropic's terms may not allow driving its CLI from another client.
 Account suspension is possible. Use this lane at your own risk, and
 preferably with a secondary account.

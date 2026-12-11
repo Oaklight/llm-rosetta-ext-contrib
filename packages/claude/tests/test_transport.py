@@ -112,8 +112,9 @@ FAKE_CLI = textwrap.dedent(
 
     system_path = None
     argv = sys.argv[1:]
-    if "--system-prompt-file" in argv:
-        system_path = argv[argv.index("--system-prompt-file") + 1]
+    for flag in ("--system-prompt-file", "--append-system-prompt-file"):
+        if flag in argv:
+            system_path = argv[argv.index(flag) + 1]
     system = ""
     if system_path:
         with open(system_path, encoding="utf-8") as handle:
@@ -353,6 +354,7 @@ def _provider(
     args: tuple[str, ...] = (),
     upstream: str | None = None,
     processes: int | None = None,
+    system_prompt: str | None = None,
 ) -> FakeProvider:
     """A keyless lane whose CLI is the fake one."""
     options: dict[str, Any] = {"argv": list(argv)}
@@ -366,6 +368,8 @@ def _provider(
         options["upstream"] = upstream
     if processes is not None:
         options["processes"] = processes
+    if system_prompt is not None:
+        options["system_prompt"] = system_prompt
     return FakeProvider(transport_options=options)
 
 
@@ -1403,7 +1407,68 @@ class TestTurn:
         assert "--no-session-persistence" in argv
         assert "--strict-mcp-config" in argv
         assert argv[argv.index("--mcp-config") + 1] == '{"mcpServers":{}}'
+        # The default mode keeps the CLI's own system prompt: neither the
+        # replace flag nor an append file is passed, and the host's text
+        # travels through the relay's reminder block instead.
+        assert "--system-prompt-file" not in argv
+        assert "--append-system-prompt-file" not in argv
+        assert start["system"] == ""
+
+    async def test_default_system_appends_the_host_prompt(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        log = tmp_path / "cli.jsonl"
+        monkeypatch.setenv("FAKE_CLI_LOG", str(log))
+        transport = ClaudeCliTransport(timeout=30)
+
+        stream = await transport.send_streaming(
+            _provider(_write_cli(tmp_path), system_prompt="default_system"),
+            "",
+            _turn(),
+        )
+        try:
+            [event async for event in stream]
+        finally:
+            await stream.close()
+            await transport.close()
+
+        start = _start(log)
+        argv = start["argv"]
+        assert argv[argv.index("--append-system-prompt-file") + 1].endswith("system.md")
+        assert "--system-prompt-file" not in argv
         assert start["system"] == "You are terse."
+
+    async def test_system_reminder_keeps_the_cli_prompt_and_rides_the_user_turn(
+        self, monkeypatch, tmp_path
+    ):
+        """The default mode leaves the CLI prompt alone and injects a reminder."""
+        monkeypatch.setenv("FAKE_CLI_MODE", "relay-once")
+        log = tmp_path / "cli.jsonl"
+        monkeypatch.setenv("FAKE_CLI_LOG", str(log))
+        upstream = FakeUpstream([(200, b'{"ok":true}')])
+        url = await upstream.start()
+        transport = ClaudeCliTransport(timeout=30)
+        try:
+            provider = _provider(_write_cli(tmp_path), upstream=url)
+            stream = await transport.send_streaming(provider, "", _turn())
+            try:
+                [event async for event in stream]
+            finally:
+                await stream.close()
+                await transport.close()
+        finally:
+            await upstream.close()
+
+        request = upstream.requests[0]
+        assert "--system-prompt-file" not in _start(log)["argv"]
+        assert "--append-system-prompt-file" not in _start(log)["argv"]
+        assert "anthropic-beta" not in request["headers"]
+        body = json.loads(request["body"])
+        assert all(message["role"] != "system" for message in body["messages"])
+        first = body["messages"][0]
+        assert first["role"] == "user"
+        assert first["content"][0]["text"] == (
+            "<system-reminder>\nYou are terse.\n</system-reminder>"
+        )
 
     async def test_request_parameters_reach_the_cli(self, monkeypatch, tmp_path):
         monkeypatch.setenv("FAKE_CLI_MODE", "stream")
@@ -1475,9 +1540,10 @@ class TestTurn:
         assert env["ENABLE_TOOL_SEARCH"] == "false"
         assert env["CLAUDE_CODE_MAX_RETRIES"] == "0"
 
-    async def test_an_empty_system_prompt_still_replaces_the_cli_prompt(
+    async def test_an_empty_system_prompt_passes_no_system_flag(
         self, monkeypatch, tmp_path
     ):
+        """No host system text means no flag: the CLI's own prompt stands."""
         monkeypatch.setenv("FAKE_CLI_MODE", "stream")
         log = tmp_path / "cli.jsonl"
         monkeypatch.setenv("FAKE_CLI_LOG", str(log))
@@ -1486,7 +1552,9 @@ class TestTurn:
         del turn["system"]
 
         stream = await transport.send_streaming(
-            _provider(_write_cli(tmp_path)), "", turn
+            _provider(_write_cli(tmp_path), system_prompt="default_system"),
+            "",
+            turn,
         )
         try:
             [event async for event in stream]
@@ -1496,7 +1564,8 @@ class TestTurn:
 
         start = _start(log)
         argv = start["argv"]
-        assert argv[argv.index("--system-prompt-file") + 1].endswith("system.md")
+        assert "--system-prompt-file" not in argv
+        assert "--append-system-prompt-file" not in argv
         assert start["system"] == ""
 
     async def test_a_context_window_tag_reaches_the_cli_verbatim(
@@ -1893,6 +1962,7 @@ class TestTransportOptions:
                 "upstream": "https://gw.example",
                 "processes": 3,
                 "fallbacks": ["claude-sonnet-5-5"],
+                "system_prompt": "default_system",
             }
         )
 
@@ -1904,6 +1974,7 @@ class TestTransportOptions:
             upstream="https://gw.example",
             processes=3,
             fallbacks=("claude-sonnet-5-5",),
+            system_prompt="default_system",
         )
 
     @pytest.mark.parametrize("bad", ["x", ["argv"], 7])
@@ -1940,6 +2011,10 @@ class TestTransportOptions:
             ("fallbacks", "claude-sonnet-5-5", "fallbacks must be a list"),
             ("fallbacks", [""], "fallbacks must be a list of non-empty"),
             ("fallbacks", [7], "fallbacks must be a list of non-empty"),
+            ("system_prompt", "replace", "system_prompt must be one of"),
+            ("system_prompt", "", "system_prompt must be one of"),
+            ("system_prompt", 7, "system_prompt must be one of"),
+            ("system_prompt", ["system_reminder"], "system_prompt must be one of"),
         ],
     )
     def test_a_malformed_value_is_refused(self, key, bad, message):
