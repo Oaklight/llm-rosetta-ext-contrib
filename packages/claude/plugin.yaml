@@ -1,7 +1,7 @@
 # One manifest per extension folder.  Draft schema: see AGENTS.md.
 id: claude
 name: Anthropic Claude (official CLI)
-version: 0.3.3
+version: 0.4.0
 maturity: experimental
 tags: ["tier:subscription", "auth:cli"]
 homepage: https://github.com/Oaklight/llm-rosetta-ext-contrib/tree/main/packages/claude

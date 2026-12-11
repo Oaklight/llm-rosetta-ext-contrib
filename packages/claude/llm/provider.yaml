@@ -148,6 +148,12 @@ connection:
       - CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD
       - CLAUDE_CODE_USE_MANTLE
       - CLAUDE_CODE_USE_GATEWAY
+    # Model fallbacks for a policy refusal (Anthropic's server-side-fallback
+    # beta): the relay adds `fallbacks` to the turn it forwards and names the
+    # beta, so the API answers from the next model when the requested one
+    # refuses (e.g. `reasoning_extraction`).  Empty by default; a caller's own
+    # `fallbacks` list, if one ever reaches the lane, wins.
+    # fallbacks: [claude-sonnet-5-5]
 
 # The plan windows the subscription carries.  A direct CLI lane has no usage
 # endpoint; Claude Code answers a zero-inference ``get_usage`` control request

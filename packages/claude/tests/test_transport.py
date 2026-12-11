@@ -1132,6 +1132,7 @@ class TestRelay:
         request = upstream.requests[0]
         assert request["headers"]["authorization"] == "Bearer test-token"
         assert request["headers"]["anthropic-version"] == "2023-06-01"
+        assert "anthropic-beta" not in request["headers"]
         body = json.loads(request["body"])
         assert body["model"] == "claude-test"
         # The CLI's own annotation message is dropped and the conversation
@@ -1151,6 +1152,48 @@ class TestRelay:
             stream.readings[0].rate_limit()["anthropic-ratelimit-unified-status"]
             == "allowed"
         )
+
+    async def test_policy_fallbacks_ride_the_forwarded_turn(
+        self, monkeypatch, tmp_path
+    ):
+        """A configured fallback list and its beta reach the upstream."""
+        monkeypatch.setenv("FAKE_CLI_MODE", "relay-once")
+        log = tmp_path / "cli.jsonl"
+        monkeypatch.setenv("FAKE_CLI_LOG", str(log))
+        upstream = FakeUpstream([(200, b'{"ok":true}')])
+        url = await upstream.start()
+        transport = ClaudeCliTransport(timeout=30)
+        try:
+            provider = FakeProvider(
+                transport_options={
+                    "argv": list(_write_cli(tmp_path)),
+                    "upstream": url,
+                    "fallbacks": ["claude-sonnet-5-5"],
+                }
+            )
+            stream = await transport.send_streaming(provider, "", _turn())
+            try:
+                [event async for event in stream]
+            finally:
+                await stream.close()
+                await transport.close()
+        finally:
+            await upstream.close()
+
+        assert len(upstream.requests) == 1
+        request = upstream.requests[0]
+        assert request["headers"]["anthropic-beta"] == (
+            "server-side-fallback-2026-06-01"
+        )
+        body = json.loads(request["body"])
+        assert body["fallbacks"] == [{"model": "claude-sonnet-5-5"}]
+
+    def test_a_callers_own_fallback_list_is_not_replaced(self):
+        relay = Relay(fallbacks=("claude-sonnet-5-5",))
+
+        body = relay._with_fallbacks(b'{"fallbacks":[{"model":"claude-opus-5-5"}]}')
+
+        assert json.loads(body)["fallbacks"] == [{"model": "claude-opus-5-5"}]
 
     async def test_a_second_attempt_is_refused_locally(self, monkeypatch, tmp_path):
         monkeypatch.setenv("FAKE_CLI_MODE", "relay-twice")
@@ -1849,6 +1892,7 @@ class TestTransportOptions:
                 "env_unset": ["ANTHROPIC_API_KEY"],
                 "upstream": "https://gw.example",
                 "processes": 3,
+                "fallbacks": ["claude-sonnet-5-5"],
             }
         )
 
@@ -1859,6 +1903,7 @@ class TestTransportOptions:
             env_unset=("ANTHROPIC_API_KEY",),
             upstream="https://gw.example",
             processes=3,
+            fallbacks=("claude-sonnet-5-5",),
         )
 
     @pytest.mark.parametrize("bad", ["x", ["argv"], 7])
@@ -1892,6 +1937,9 @@ class TestTransportOptions:
             ("processes", "2", "processes must be an integer >= 1"),
             ("processes", 1.5, "processes must be an integer >= 1"),
             ("processes", True, "processes must be an integer >= 1"),
+            ("fallbacks", "claude-sonnet-5-5", "fallbacks must be a list"),
+            ("fallbacks", [""], "fallbacks must be a list of non-empty"),
+            ("fallbacks", [7], "fallbacks must be a list of non-empty"),
         ],
     )
     def test_a_malformed_value_is_refused(self, key, bad, message):

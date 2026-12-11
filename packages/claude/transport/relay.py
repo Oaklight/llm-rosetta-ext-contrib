@@ -107,6 +107,12 @@ _MODELS_LOCAL_ANSWER = json.dumps(
     }
 ).encode("utf-8")
 
+#: Anthropic's beta that lets the API answer a refused turn from a fallback
+#: model in the same request.  The request carries ``fallbacks`` and names
+#: this beta; the API swaps models when the first one refuses (a policy
+#: refusal such as ``reasoning_extraction``), and the client sees one answer.
+SERVER_SIDE_FALLBACK_BETA = "server-side-fallback-2026-06-01"
+
 
 @dataclass
 class RelayReading:
@@ -227,6 +233,7 @@ class Relay:
         timeout: float = 300.0,
         rewrite: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         models: bool = False,
+        fallbacks: tuple[str, ...] = (),
     ) -> None:
         self._upstream = urlsplit(upstream or DEFAULT_UPSTREAM)
         if (
@@ -244,6 +251,10 @@ class Relay:
         self._proxy = _env_proxy(self._upstream)
         self._rewrite = rewrite
         self._restored: bool | None = None
+        # Models the API may answer from when the requested one refuses.  The
+        # relay adds them to the turn it forwards and names the beta; an empty
+        # tuple leaves the request exactly as the CLI built it.
+        self._fallbacks = tuple(fallbacks)
         self._token = secrets.token_urlsafe(18)
         self._server: asyncio.AbstractServer | None = None
         self._port = 0
@@ -382,9 +393,55 @@ class Relay:
             self._models_task = asyncio.create_task(self._query_models(headers))
             await _reply(writer, 400, _MODELS_LOCAL_ANSWER)
             return
-        await self._forward(
-            target[len(prefix) :], headers, self._rewritten(body), writer
-        )
+        forwarded = self._rewritten(body)
+        if self._fallbacks:
+            forwarded = self._with_fallbacks(forwarded)
+            headers = self._with_fallback_beta(headers)
+        await self._forward(target[len(prefix) :], headers, forwarded, writer)
+
+    def _with_fallbacks(self, body: bytes) -> bytes:
+        """Add the configured fallback models to a forwarded Messages body.
+
+        A caller's own ``fallbacks`` list wins; this option supplies one only
+        when the host named none.  A body this relay cannot parse stays as it
+        is — the option must never fail a turn.
+
+        Args:
+            body: The request body after the transport's rewrite.
+
+        Returns:
+            The body with ``fallbacks``, or *body* unchanged.
+        """
+        try:
+            payload = json.loads(body) if body else None
+        except ValueError:
+            return body
+        if not isinstance(payload, dict) or payload.get("fallbacks"):
+            return body
+        payload["fallbacks"] = [{"model": model} for model in self._fallbacks]
+        return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+    def _with_fallback_beta(self, headers: dict[str, str]) -> dict[str, str]:
+        """Name the server-side-fallback beta on a forwarded request.
+
+        Args:
+            headers: The CLI's request headers.
+
+        Returns:
+            A copy with the beta appended to ``anthropic-beta``, or a new
+            header when the CLI sent none.
+        """
+        out = dict(headers)
+        for key in out:
+            if key.lower() != "anthropic-beta":
+                continue
+            values = [part.strip() for part in out[key].split(",") if part.strip()]
+            if SERVER_SIDE_FALLBACK_BETA not in values:
+                values.append(SERVER_SIDE_FALLBACK_BETA)
+            out[key] = ",".join(values)
+            return out
+        out["anthropic-beta"] = SERVER_SIDE_FALLBACK_BETA
+        return out
 
     def _rewritten(self, body: bytes) -> bytes:
         """Apply the transport's rewrite to the CLI's request body.

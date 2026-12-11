@@ -94,6 +94,9 @@ class ClaudeOptions:
         processes: How many CLI processes the provider may run at once.  A
             turn holds one process for its whole life (~250 MB); requests
             beyond the cap wait instead of failing.
+        fallbacks: Model ids the API may answer from when the requested model
+            refuses (Anthropic's server-side fallback).  Empty leaves the
+            request as the CLI built it.
     """
 
     argv: tuple[str, ...] | None = None
@@ -102,6 +105,7 @@ class ClaudeOptions:
     env_unset: tuple[str, ...] = ()
     upstream: str | None = None
     processes: int = 1
+    fallbacks: tuple[str, ...] = ()
 
 
 def parse_options(provider_info: TransportProvider) -> ClaudeOptions:
@@ -123,7 +127,15 @@ def parse_options(provider_info: TransportProvider) -> ClaudeOptions:
         raise ClaudeOptionsError(
             f"Provider '{name}': transport_options must be an object, got {raw!r}"
         )
-    known = {"argv", "args", "env", "env_unset", "upstream", "processes"}
+    known = {
+        "argv",
+        "args",
+        "env",
+        "env_unset",
+        "upstream",
+        "processes",
+        "fallbacks",
+    }
     unknown = sorted(set(raw) - known)
     if unknown:
         raise ClaudeOptionsError(
@@ -187,6 +199,16 @@ def parse_options(provider_info: TransportProvider) -> ClaudeOptions:
             f"Provider '{name}': processes must be an integer >= 1, got {processes!r}"
         )
 
+    fallbacks = raw.get("fallbacks")
+    if fallbacks is not None and (
+        not isinstance(fallbacks, (list, tuple))
+        or not all(isinstance(model, str) and model.strip() for model in fallbacks)
+    ):
+        raise ClaudeOptionsError(
+            f"Provider '{name}': fallbacks must be a list of non-empty model "
+            f"ids, got {fallbacks!r}"
+        )
+
     return ClaudeOptions(
         argv=tuple(argv) if argv else None,
         args=tuple(args or ()),
@@ -194,6 +216,7 @@ def parse_options(provider_info: TransportProvider) -> ClaudeOptions:
         env_unset=tuple(unset or ()),
         upstream=upstream,
         processes=processes,
+        fallbacks=tuple(fallbacks or ()),
     )
 
 
@@ -1961,6 +1984,7 @@ class ClaudeCliTransport(UpstreamTransport):
                     first=first_user,
                     queried=frames[-1]["message"]["content"],
                 ),
+                fallbacks=options.fallbacks,
                 models=models,
             )
             relay_url = await relay.start()
