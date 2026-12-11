@@ -29,11 +29,16 @@ answers it locally and borrows its headers for ``GET /v1/models``.  The
 listing follows the endpoint's cursor, and the CLI is stopped as soon as the
 read settles.
 
-``max_tokens`` stays the CLI's own.  The CLI asks for 32,000 output tokens
-because its adaptive thinking shares that budget, so forwarding a host's small
-value would truncate a reply mid-thought; the field is ignored.  An operator
-that needs a hard ceiling sets ``CLAUDE_CODE_MAX_OUTPUT_TOKENS`` in the shim's
-the ``env`` option (measured on CLI 2.1.299: 64 reaches the wire body as 64, 32 as 32).
+The host's ``max_tokens``, ``thinking``, ``output_config.effort`` and
+``context_management`` are forwarded instead of being replaced by the CLI's
+defaults: they travel in the CLI's ``CLAUDE_CODE_EXTRA_BODY``,
+``CLAUDE_CODE_MAX_OUTPUT_TOKENS`` and ``--effort``, the same door Hermes'
+DirectSDK lane uses.  A request that sets none keeps the CLI's own choices.
+
+The CLI is kept a model client, not an agent: its tool set is off, its auto
+memory, CLAUDE.md, file-mention, token-reminder and compaction context is
+suppressed, and the per-turn annotation messages it appends are dropped at the
+relay.
 """
 
 from __future__ import annotations
@@ -231,7 +236,37 @@ _FIXED_ENV: dict[str, str] = {
     # prefix, changing it between turns and reading host notes as user text.
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
     "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
+    # The gateway owns the context.  Native's @path expansion injects a file
+    # as a synthetic tool result without a gateway tool call or approval, and
+    # its token reminder and compaction rewrite the replayed prefix.
+    "CLAUDE_CODE_DISABLE_FILE_MENTIONS": "1",
+    "CLAUDE_CODE_TOTAL_TOKENS_REMINDER": "off",
+    "DISABLE_AUTO_COMPACT": "1",
+    "DISABLE_COMPACT": "1",
+    # The relay admits one upstream request per turn.  A retry can never
+    # succeed, and native's own backoff would hold the process slot.
+    "CLAUDE_CODE_MAX_RETRIES": "0",
+    # Tools reach the model through the relay rewrite, not native's tool
+    # search, which would add its own inventory to the request.
+    "ENABLE_TOOL_SEARCH": "false",
 }
+
+#: Names whose inherited value would override the request's own parameters.
+#: They are removed before a shim's ``env`` is applied, so an explicit shim
+#: value still wins, but a value inherited from the gateway process does not.
+_SCRUBBED_ENV: tuple[str, ...] = (
+    "CLAUDE_CODE_EXTRA_BODY",
+    "CLAUDE_CODE_EFFORT_LEVEL",
+)
+
+#: The host body fields forwarded through the CLI's extra body.  ``tools`` and
+#: ``system`` have their own doors (the relay rewrite and the prompt file).
+_EXTRA_BODY_FIELDS: tuple[str, ...] = (
+    "max_tokens",
+    "thinking",
+    "output_config",
+    "context_management",
+)
 
 
 def _system_text(system: Any) -> str:
@@ -294,6 +329,12 @@ def build_frames(body: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
     ``tool_use`` / ``tool_result`` ids is what lets the CLI keep its history
     consistent across turns.
 
+    Consecutive user turns are merged into one frame here.  The CLI merges
+    them itself, but only after it has appended its per-turn annotation, so
+    the second turn's cache marker and the relay's history check would see a
+    shape the host never sent.  Merging before the CLI keeps one annotation
+    per turn and lets the relay move the breakpoint onto the last block.
+
     Args:
         body: The target-format request body.
 
@@ -319,6 +360,9 @@ def build_frames(body: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
             )
         blocks = _content_blocks(message.get("content"))
         if not blocks:
+            continue
+        if role == "user" and frames and frames[-1]["type"] == "user":
+            frames[-1]["message"]["content"].extend(blocks)
             continue
         frames.append({"type": role, "message": {"role": role, "content": blocks}})
     if not frames or frames[-1]["type"] != "user":
@@ -369,6 +413,13 @@ def _content_blocks_of(value: Any) -> list[dict[str, Any]]:
     """The block list of a message value, or an empty list."""
     content = value.get("content") if isinstance(value, dict) else None
     return content if isinstance(content, list) else []
+
+
+def _plain_block(block: Any) -> Any:
+    """A block without its cache marker, for a shape comparison."""
+    if not isinstance(block, dict):
+        return block
+    return {key: value for key, value in block.items() if key != "cache_control"}
 
 
 def _breakpoint_blocks(body: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
@@ -444,8 +495,92 @@ def _relocate_breakpoint(body: dict[str, Any], messages: list[dict[str, Any]]) -
     block["cache_control"] = dict(_BREAKPOINT)
 
 
+def _drop_plain_prefix(message: dict[str, Any], queried: list[Any] | None) -> None:
+    """Drop a plain-text prefix before *queried* in one user message.
+
+    The prefix must be made only of text blocks, and the host's frame must be
+    found exactly once at the tail.  An ordinary user message that happens to
+    contain reminder text therefore keeps it.
+
+    Args:
+        message: One user message of the CLI's body.
+        queried: The host's blocks for that message, or ``None``.
+    """
+    if not queried or not any(
+        isinstance(block, dict) and block.get("type") != "tool_result"
+        for block in queried
+    ):
+        return
+    blocks = message.get("content")
+    if not isinstance(blocks, list) or len(blocks) <= len(queried):
+        return
+    frame = [_plain_block(block) for block in queried]
+    hits = [
+        index
+        for index in range(len(blocks) - len(frame) + 1)
+        if [_plain_block(block) for block in blocks[index : index + len(frame)]]
+        == frame
+    ]
+    if len(hits) != 1 or hits[0] == 0:
+        return
+    start = hits[0]
+    prefix = blocks[:start]
+    if not all(
+        isinstance(block, dict)
+        and block.get("type") == "text"
+        and set(block) <= {"type", "text", "cache_control"}
+        for block in prefix
+    ):
+        return
+    mark = next(
+        (block["cache_control"] for block in prefix if "cache_control" in block),
+        None,
+    )
+    del blocks[:start]
+    if mark is not None and blocks:
+        blocks[0].setdefault("cache_control", mark)
+
+
+def _drop_prepended_context(
+    messages: list[dict[str, Any]],
+    first: list[Any] | None,
+    queried: list[Any] | None,
+) -> None:
+    """Drop native's reminders before the first and newest user frames.
+
+    A fresh CLI process ingests the whole replayed history for every request,
+    so native puts its per-request context (working directory, model name and
+    knowledge cutoff, today's date) at the start of the **first** user frame
+    each time; it can also prepend reminders to the newest frame.  Both
+    prefixes are dropped when the host's corresponding frame can be located
+    exactly once.  The text changes between turns and describes a directory
+    the client never named, so it is not part of the conversation.
+
+    Tool-result-only steps are not touched: native omits its reminders there,
+    so any prefix is host content.
+
+    Args:
+        messages: The CLI's messages, with its ``role: "system"`` annotations
+            already removed.
+        first: The blocks of the first user frame, or ``None``.
+        queried: The blocks of the frame this turn asked, or ``None``.
+    """
+    user_messages = [message for message in messages if message.get("role") == "user"]
+    if not user_messages:
+        return
+    if user_messages[-1] is user_messages[0]:
+        _drop_plain_prefix(user_messages[0], queried or first)
+        return
+    _drop_plain_prefix(user_messages[0], first)
+    _drop_plain_prefix(user_messages[-1], queried)
+
+
 def make_restorer(
     host_body: dict[str, Any],
+    *,
+    expected: int | None = None,
+    first: list[Any] | None = None,
+    queried: list[Any] | None = None,
 ) -> Callable[[dict[str, Any]], dict[str, Any]]:
     """Build the rewrite that puts the host's conversation and tools back.
 
@@ -466,20 +601,44 @@ def make_restorer(
     2.1.299: the injected definition produced a ``tool_use`` with the model's
     input, while the same request without it produced text.
 
-    The rewrite fails open: a conversation whose message count does not come
-    back as the host sent it is forwarded unchanged, which costs the cached
-    prefix but never the answer.  Tool injection is independent of that check
-    — a reshaped history is still a turn whose tools must reach the model.
+    Native also prepends its own per-request context (the working directory,
+    model and date reminders) to the first user frame of every fresh replay,
+    and can prepend reminders to the newest frame.  Either prefix is dropped
+    when the host's corresponding frame can be located exactly once at the
+    tail and everything before it is plain text.
+
+    The count it compares is the number of frames this lane sent, not the
+    host's message count: :func:`build_frames` merges consecutive user turns,
+    and that merged conversation is the shape the host asked for, not a
+    reshape.  The rewrite fails open on a reshaped history: a conversation
+    whose message count does not come back as it was sent keeps the messages
+    the CLI produced, which costs the cached prefix but never the answer.
+    Two parts are not optional even then: the CLI's ``role: "system"``
+    annotations are always dropped (the API accepts only ``user`` and
+    ``assistant``, and their one-hour breakpoint may not follow the host's
+    five-minute one), and the breakpoint budget is always enforced.  Tool
+    injection is independent of that check — a reshaped history is still a
+    turn whose tools must reach the model.
 
     Args:
         host_body: The target-format body the gateway received.
+        expected: The number of messages this lane sent to the CLI, after
+            :func:`build_frames` merged consecutive user turns.  Defaults to
+            the host's own message count.
+        first: The blocks of the first user frame, used to find and drop the
+            context native puts at the start of a fresh replay.
+        queried: The blocks of the turn's frame, used to find and drop the
+            CLI's prepended context.  ``None`` leaves the prefix alone.
 
     Returns:
         A function from the CLI's parsed request body to the body to forward.
     """
-    expected = sum(
-        1 for message in host_body.get("messages") or [] if isinstance(message, dict)
-    )
+    if expected is None:
+        expected = sum(
+            1
+            for message in host_body.get("messages") or []
+            if isinstance(message, dict)
+        )
     host_tools = host_body.get("tools")
     host_choice = host_body.get("tool_choice")
 
@@ -490,10 +649,18 @@ def make_restorer(
             if isinstance(message, dict)
         ]
         kept = [message for message in messages if message.get("role") != "system"]
-        body = cli_body
+        body = {**cli_body, "messages": kept} if kept else cli_body
+        _drop_prepended_context(kept, first, queried)
         if len(kept) == expected:
-            body = {**cli_body, "messages": kept}
             _relocate_breakpoint(body, kept)
+        else:
+            # The CLI merged replayed turns (two consecutive user messages),
+            # so the history is not the one the host sent and the marker
+            # cannot be relocated.  The CLI's own role=system annotation must
+            # still not reach the API — it carries a one-hour breakpoint after
+            # the host's five-minute one, which the API refuses — and the body
+            # must stay within the four-breakpoint limit.
+            _trim_breakpoints(body)
         if isinstance(host_tools, list) and host_tools:
             body = {**body, "tools": _without_cache_control(host_tools)}
             if host_choice is not None:
@@ -523,21 +690,62 @@ def _without_cache_control(tools: list[Any]) -> list[Any]:
     return cleaned
 
 
+def _native_body_extras(body: dict[str, Any]) -> dict[str, Any]:
+    """The host request fields the CLI accepts through its extra body.
+
+    The host's own ``messages`` and ``system`` have separate doors: the replay
+    frames and ``--system-prompt-file``.  Tools travel on the relay rewrite.
+    What remains is the generation contract — the output budget, the thinking
+    block shape, the effort level and the context-management edits — which the
+    CLI would otherwise replace with its own defaults.
+
+    Args:
+        body: The target-format request body.
+
+    Returns:
+        A JSON-serialisable mapping for ``CLAUDE_CODE_EXTRA_BODY``; empty when
+        the host set none of the fields.
+    """
+    return {key: body[key] for key in _EXTRA_BODY_FIELDS if key in body}
+
+
+def _request_effort(extras: dict[str, Any]) -> str | None:
+    """The host's ``output_config.effort``, when it names one."""
+    output_config = extras.get("output_config")
+    if not isinstance(output_config, dict):
+        return None
+    effort = output_config.get("effort")
+    return effort if isinstance(effort, str) and effort else None
+
+
+def _max_output_tokens(extras: dict[str, Any]) -> int | None:
+    """The host's positive ``max_tokens``, or ``None`` for the CLI's default."""
+    value = extras.get("max_tokens")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
+
+
 def _spawn_argv(
     options: ClaudeOptions,
     session_id: str,
-    system_path: str | None,
+    system_path: str,
     model: str,
     settings_path: str,
+    effort: str | None = None,
 ) -> list[str]:
     """The CLI argv for one turn.
 
     Args:
         options: The lane's validated options.
         session_id: The conversation's CLI session id.
-        system_path: File the system prompt was written to, if any.
+        system_path: File the system prompt was written to.  The file is
+            written even for an empty prompt, so the CLI's own system prompt
+            is never injected.
         model: The model the client named, when it named one.
         settings_path: The private settings file that pins the relay URL.
+        effort: The host's effort level, when it named one.  It is placed
+            before ``options.args`` so an operator override still wins.
 
     Returns:
         The full argv.
@@ -556,6 +764,11 @@ def _spawn_argv(
         "--setting-sources",
         "",
         "--strict-mcp-config",
+        # No MCP server is wanted: the request's tools travel on the relay
+        # rewrite.  An empty config also keeps a user profile's own servers
+        # out of the process.
+        "--mcp-config",
+        '{"mcpServers":{}}',
         "--disable-slash-commands",
         "--max-turns",
         "1",
@@ -563,12 +776,13 @@ def _spawn_argv(
         "dontAsk",
         "--no-session-persistence",
     ]
-    if system_path is not None:
-        argv += ["--system-prompt-file", system_path]
+    argv += ["--system-prompt-file", system_path]
     if model:
         argv += ["--model", model]
     argv += ["--settings", settings_path]
     argv += ["--session-id", session_id]
+    if effort:
+        argv += ["--effort", effort]
     argv += list(options.args)
     return argv
 
@@ -584,6 +798,10 @@ def _spawn_env(options: ClaudeOptions) -> dict[str, str]:
     """
     env = dict(os.environ)
     for name in options.env_unset:
+        env.pop(name, None)
+    # An inherited extra body or effort level would override the request's
+    # own values.  A shim's explicit ``env`` value is applied next and wins.
+    for name in _SCRUBBED_ENV:
         env.pop(name, None)
     env.update({str(key): str(value) for key, value in options.env.items()})
     for key, value in _FIXED_ENV.items():
@@ -1648,24 +1866,44 @@ class ClaudeCliTransport(UpstreamTransport):
         system, frames = build_frames(body)
         session_id = conversation_session_id(system, frames)
         workdir = tempfile.mkdtemp(prefix="llm-rosetta-claude-cli-")
-        system_path: str | None = None
-        if system:
-            system_path = os.path.join(workdir, "system.md")
-            with open(system_path, "w", encoding="utf-8") as handle:
-                handle.write(system)
+        # The file is written even when the host sent no system prompt: an
+        # empty prompt replaces the CLI's own, so its agent instructions are
+        # never injected into a model lane.
+        system_path = os.path.join(workdir, "system.md")
+        with open(system_path, "w", encoding="utf-8") as handle:
+            handle.write(system)
+        first_user = next(
+            (
+                frame["message"]["content"]
+                for frame in frames
+                if frame["type"] == "user"
+            ),
+            None,
+        )
+        extras = _native_body_extras(body)
+        effort = _request_effort(extras)
         argv = _spawn_argv(
             options,
             session_id,
             system_path,
             str(body.get("model") or ""),
             os.path.join(workdir, "settings.json"),
+            effort,
         )
         env = _spawn_env(options)
+        max_tokens = _max_output_tokens(extras)
+        if max_tokens is not None:
+            env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(max_tokens)
         try:
             relay = Relay(
                 options.upstream,
                 timeout=self._timeout,
-                rewrite=make_restorer(body),
+                rewrite=make_restorer(
+                    body,
+                    expected=len(frames),
+                    first=first_user,
+                    queried=frames[-1]["message"]["content"],
+                ),
                 models=models,
             )
             relay_url = await relay.start()
@@ -1677,11 +1915,19 @@ class ClaudeCliTransport(UpstreamTransport):
         # settings win over the process environment: the CLI would then call
         # its own host directly and the relay would see nothing.  ``--settings``
         # is the highest user-controlled layer, so the private file pins the
-        # relay URL whatever the profile says.
+        # relay URL whatever the profile says.  The same layer carries the
+        # request's generation contract: an empty extra body also clears any
+        # value the user profile would otherwise inject.
+        settings_env: dict[str, str] = {
+            "ANTHROPIC_BASE_URL": relay_url,
+            "CLAUDE_CODE_EXTRA_BODY": json.dumps(extras, ensure_ascii=False),
+        }
+        if max_tokens is not None:
+            settings_env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(max_tokens)
         with open(
             os.path.join(workdir, "settings.json"), "w", encoding="utf-8"
         ) as handle:
-            json.dump({"env": {"ANTHROPIC_BASE_URL": relay_url}}, handle)
+            json.dump({"env": settings_env}, handle)
         spawn_kwargs: dict[str, Any] = {}
         if os.name == "posix":
             spawn_kwargs["start_new_session"] = True

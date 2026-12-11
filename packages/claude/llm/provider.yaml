@@ -15,12 +15,14 @@
 #
 # Every turn's CLI points ANTHROPIC_BASE_URL at a per-turn loopback relay.  The
 # relay forwards the CLI's one upstream request, drops the CLI's per-request
-# annotation messages from the replayed prefix, restores the host's tools, and
-# moves the cache breakpoint onto the turn's last block.  Measured on CLI
-# 2.1.299: in a four-turn conversation with a ~7k-token system prompt, turns
-# two to four each read the same 6,838-token prefix from cache — 69% of the
-# probe's input tokens.  (Prompt caching only engages above the model's
-# minimum cacheable length, so a small prompt reports zero either way.)
+# annotation messages and the context it prepends to the newest user frame,
+# restores the host's tools, and moves the cache breakpoint onto the turn's
+# last block.  The host's max_tokens, thinking and context_management travel
+# in the CLI's extra body; output_config.effort travels as --effort.
+# Measured on CLI 2.1.299: in a four-turn conversation with a ~7k-token system
+# prompt, turns two to four each read the same 6,838-token prefix from cache —
+# 69% of the probe's input tokens.  (Prompt caching only engages above the
+# model's minimum cacheable length, so a small prompt reports zero either way.)
 #
 # The CLI's own tool set is off (`--tools ""`), session persistence is off,
 # and one turn is one process.  A gateway deployment should cap concurrency

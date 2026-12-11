@@ -118,8 +118,25 @@ FAKE_CLI = textwrap.dedent(
     if system_path:
         with open(system_path, encoding="utf-8") as handle:
             system = handle.read()
+    settings = {}
+    if "--settings" in argv:
+        with open(argv[argv.index("--settings") + 1], encoding="utf-8") as handle:
+            settings = json.load(handle)
 
     note("start", argv=argv, frames=frames, system=system,
+         settings=settings,
+         env={name: os.environ.get(name) for name in (
+             "CLAUDE_CODE_EXTRA_BODY",
+             "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+             "CLAUDE_CODE_TOTAL_TOKENS_REMINDER",
+             "CLAUDE_CODE_DISABLE_FILE_MENTIONS",
+             "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+             "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
+             "DISABLE_AUTO_COMPACT",
+             "DISABLE_COMPACT",
+             "ENABLE_TOOL_SEARCH",
+             "CLAUDE_CODE_MAX_RETRIES",
+         )},
          removed=os.environ.get("FAKE_CLI_REMOVED"),
          kept=os.environ.get("FAKE_CLI_KEPT"),
          pid=os.getpid())
@@ -467,6 +484,59 @@ class TestFrames:
         assert result["type"] == "tool_result"
         assert result["tool_use_id"] == "toolu_1"
 
+    def test_consecutive_user_turns_are_merged(self) -> None:
+        _system, frames = build_frames(
+            {
+                "messages": [
+                    {"role": "user", "content": "one"},
+                    {
+                        "role": "user",
+                        "content": [{"type": "text", "text": "two"}],
+                    },
+                ]
+            }
+        )
+
+        assert [frame["type"] for frame in frames] == ["user"]
+        assert [block["text"] for block in frames[0]["message"]["content"]] == [
+            "one",
+            "two",
+        ]
+
+    def test_signed_assistant_blocks_survive_verbatim(self) -> None:
+        thinking = {
+            "type": "thinking",
+            "thinking": "let me look",
+            "signature": "sig-123",
+        }
+        redacted = {"type": "redacted_thinking", "data": "opaque"}
+        call = {
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "lookup",
+            "input": {"q": "x"},
+        }
+        _system, frames = build_frames(
+            {
+                "messages": [
+                    {"role": "user", "content": "go"},
+                    {
+                        "role": "assistant",
+                        "content": [thinking, redacted, call],
+                        "usage": {"input_tokens": 1},
+                    },
+                    {"role": "user", "content": "continue"},
+                ]
+            }
+        )
+
+        # The blocks keep their signatures and the local usage metadata does
+        # not ride into the replay.
+        assert frames[1]["message"] == {
+            "role": "assistant",
+            "content": [thinking, redacted, call],
+        }
+
     def test_history_frames_do_not_query(self) -> None:
         _system, frames = build_frames(_turn())
 
@@ -548,19 +618,309 @@ class TestRestore:
         ]
         assert "# Environment" not in json.dumps(body)
 
-    def test_a_reshaped_history_is_forwarded_unchanged(self) -> None:
+    def test_a_reshaped_history_still_drops_the_annotations(self) -> None:
         host = _turn()
         restore = make_restorer(host)
         cli_body = self._cli_body(host)
         # The CLI dropped a message (or merged two): the rewrite cannot put the
-        # host's conversation back, so the request must go out as it is.
+        # host's conversation back, but the CLI's own annotations must still
+        # not reach the API.
         cli_body["messages"] = [
             message
             for message in cli_body["messages"]
             if message["role"] != "assistant"
         ]
 
-        assert restore(cli_body) is cli_body
+        body = restore(cli_body)
+
+        assert [message["role"] for message in body["messages"]] == [
+            "user",
+            "user",
+        ]
+        assert "# Environment" not in json.dumps(body)
+
+    def test_a_merged_conversation_drops_the_ttl_annotation(self) -> None:
+        """Two consecutive user turns are merged by the CLI.
+
+        The CLI's annotation on the merged turn carries a one-hour breakpoint
+        after the host's five-minute one; the API answers 400 for that order.
+        """
+        host = {
+            "model": "claude-test",
+            "system": [
+                {
+                    "type": "text",
+                    "text": "a",
+                    "cache_control": {"type": "ephemeral"},
+                },
+                {
+                    "type": "text",
+                    "text": "b",
+                    "cache_control": {"type": "ephemeral"},
+                },
+            ],
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "one"}]},
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "two",
+                            "cache_control": {"type": "ephemeral"},
+                        }
+                    ],
+                },
+            ],
+        }
+        restore = make_restorer(host)
+        cli_body = {
+            "model": "claude-test",
+            "system": [
+                {
+                    "type": "text",
+                    "text": "a",
+                    "cache_control": {"type": "ephemeral", "ttl": "1h"},
+                }
+            ],
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "one"},
+                        {
+                            "type": "text",
+                            "text": "two",
+                            "cache_control": {"type": "ephemeral"},
+                        },
+                    ],
+                },
+                {
+                    "role": "system",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "# Environment",
+                            "cache_control": {"type": "ephemeral", "ttl": "1h"},
+                        }
+                    ],
+                },
+            ],
+        }
+
+        body = restore(cli_body)
+
+        assert [message["role"] for message in body["messages"]] == ["user"]
+        assert "# Environment" not in json.dumps(body)
+        assert self._markers(body) <= 4
+        # The one-hour message marker the API refused is gone with the
+        # annotation; the CLI's own system marker keeps its one-hour TTL,
+        # which the API accepts before the messages.
+        assert all(
+            "ttl" not in (block.get("cache_control") or {})
+            for message in body["messages"]
+            for block in message["content"]
+        )
+
+    def test_the_cli_context_before_the_queried_frame_is_dropped(self) -> None:
+        host = {
+            "model": "claude-test",
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "one"}]}
+            ],
+        }
+        queried = [{"type": "text", "text": "one"}]
+        restore = make_restorer(host, queried=queried)
+        cli_body = {
+            "model": "claude-test",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "<system-reminder>\n# Environment\n/tmp/cli\n</system-reminder>",
+                        },
+                        {"type": "text", "text": "Today's date is 2026-12-09."},
+                        {"type": "text", "text": "one"},
+                    ],
+                }
+            ],
+        }
+
+        body = restore(cli_body)
+
+        assert [block["text"] for block in body["messages"][0]["content"]] == ["one"]
+        assert "Environment" not in json.dumps(body)
+
+    def test_a_cache_marker_in_the_dropped_context_moves_forward(self) -> None:
+        host = {
+            "model": "claude-test",
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "one"}]}
+            ],
+        }
+        queried = [{"type": "text", "text": "one"}]
+        restore = make_restorer(host, queried=queried)
+        cli_body = {
+            "model": "claude-test",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "# Environment",
+                            "cache_control": {"type": "ephemeral", "ttl": "1h"},
+                        },
+                        {"type": "text", "text": "one"},
+                    ],
+                }
+            ],
+        }
+
+        body = restore(cli_body)
+
+        block = body["messages"][0]["content"][0]
+        assert block["text"] == "one"
+        assert block["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+
+    def test_a_tool_result_step_keeps_its_prefix(self) -> None:
+        result = {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "content": "apple",
+        }
+        host = {
+            "model": "claude-test",
+            "messages": [{"role": "user", "content": [result]}],
+        }
+        restore = make_restorer(host, queried=[result])
+        cli_body = {
+            "model": "claude-test",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "# Environment"},
+                        result,
+                    ],
+                }
+            ],
+        }
+
+        body = restore(cli_body)
+
+        assert len(body["messages"][0]["content"]) == 2
+        assert body["messages"][0]["content"][0]["text"] == "# Environment"
+
+    def test_a_tool_result_plus_text_still_drops_the_prefix(self) -> None:
+        result = {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "content": "apple",
+        }
+        queried = [result, {"type": "text", "text": "now answer"}]
+        host = {
+            "model": "claude-test",
+            "messages": [{"role": "user", "content": queried}],
+        }
+        restore = make_restorer(host, queried=queried)
+        cli_body = {
+            "model": "claude-test",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "# Environment"},
+                        result,
+                        {"type": "text", "text": "now answer"},
+                    ],
+                }
+            ],
+        }
+
+        body = restore(cli_body)
+
+        assert [block["type"] for block in body["messages"][0]["content"]] == [
+            "tool_result",
+            "text",
+        ]
+        assert body["messages"][0]["content"][1]["text"] == "now answer"
+
+    def test_the_context_before_the_first_frame_is_dropped(self) -> None:
+        first = [{"type": "text", "text": "one"}]
+        queried = [{"type": "text", "text": "two"}]
+        host = {
+            "model": "claude-test",
+            "messages": [
+                {"role": "user", "content": first},
+                {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "first"}],
+                },
+                {"role": "user", "content": queried},
+            ],
+        }
+        restore = make_restorer(host, first=first, queried=queried)
+        cli_body = {
+            "model": "claude-test",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "# Environment"},
+                        {"type": "text", "text": "one"},
+                    ],
+                },
+                {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "first"}],
+                },
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "two"}],
+                },
+            ],
+        }
+
+        body = restore(cli_body)
+
+        assert [block["text"] for block in body["messages"][0]["content"]] == ["one"]
+        assert [block["text"] for block in body["messages"][-1]["content"]] == ["two"]
+
+    def test_the_expected_count_follows_the_merged_frames(self) -> None:
+        host = {
+            "model": "claude-test",
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "one"}]},
+                {"role": "user", "content": [{"type": "text", "text": "two"}]},
+            ],
+        }
+        restore = make_restorer(host, expected=1)
+        cli_body = {
+            "model": "claude-test",
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "one"},
+                        {"type": "text", "text": "two"},
+                    ],
+                },
+                {
+                    "role": "system",
+                    "content": [{"type": "text", "text": "# Environment"}],
+                },
+            ],
+        }
+
+        body = restore(cli_body)
+
+        assert [message["role"] for message in body["messages"]] == ["user"]
+        assert body["messages"][0]["content"][-1]["cache_control"] == {
+            "type": "ephemeral"
+        }
 
     def test_the_breakpoint_moves_to_the_last_block(self) -> None:
         host = _turn()
@@ -912,7 +1272,103 @@ class TestTurn:
         assert argv[-2:] == ["--setting-sources", "user"]
         assert "--include-partial-messages" in argv
         assert "--no-session-persistence" in argv
+        assert "--strict-mcp-config" in argv
+        assert argv[argv.index("--mcp-config") + 1] == '{"mcpServers":{}}'
         assert start["system"] == "You are terse."
+
+    async def test_request_parameters_reach_the_cli(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        log = tmp_path / "cli.jsonl"
+        monkeypatch.setenv("FAKE_CLI_LOG", str(log))
+        transport = ClaudeCliTransport(timeout=30)
+        turn = _turn()
+        turn["max_tokens"] = 4096
+        turn["thinking"] = {"type": "adaptive", "display": "summarized"}
+        turn["output_config"] = {"effort": "high"}
+        turn["context_management"] = {"edits": []}
+
+        stream = await transport.send_streaming(
+            _provider(_write_cli(tmp_path)), "", turn
+        )
+        try:
+            [event async for event in stream]
+        finally:
+            await stream.close()
+            await transport.close()
+
+        start = _start(log)
+        argv = start["argv"]
+        assert argv[argv.index("--effort") + 1] == "high"
+        settings_env = start["settings"]["env"]
+        assert json.loads(settings_env["CLAUDE_CODE_EXTRA_BODY"]) == {
+            "max_tokens": 4096,
+            "thinking": {"type": "adaptive", "display": "summarized"},
+            "output_config": {"effort": "high"},
+            "context_management": {"edits": []},
+        }
+        assert settings_env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "4096"
+        assert start["env"]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "4096"
+
+    async def test_cli_context_injection_is_suppressed(self, monkeypatch, tmp_path):
+        names = (
+            "CLAUDE_CODE_TOTAL_TOKENS_REMINDER",
+            "CLAUDE_CODE_DISABLE_FILE_MENTIONS",
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+            "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
+            "DISABLE_AUTO_COMPACT",
+            "DISABLE_COMPACT",
+            "ENABLE_TOOL_SEARCH",
+            "CLAUDE_CODE_MAX_RETRIES",
+        )
+        for name in names:
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        log = tmp_path / "cli.jsonl"
+        monkeypatch.setenv("FAKE_CLI_LOG", str(log))
+        transport = ClaudeCliTransport(timeout=30)
+
+        stream = await transport.send_streaming(
+            _provider(_write_cli(tmp_path)), "", _turn()
+        )
+        try:
+            [event async for event in stream]
+        finally:
+            await stream.close()
+            await transport.close()
+
+        env = _start(log)["env"]
+        assert env["CLAUDE_CODE_TOTAL_TOKENS_REMINDER"] == "off"
+        assert env["CLAUDE_CODE_DISABLE_FILE_MENTIONS"] == "1"
+        assert env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
+        assert env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1"
+        assert env["DISABLE_AUTO_COMPACT"] == "1"
+        assert env["DISABLE_COMPACT"] == "1"
+        assert env["ENABLE_TOOL_SEARCH"] == "false"
+        assert env["CLAUDE_CODE_MAX_RETRIES"] == "0"
+
+    async def test_an_empty_system_prompt_still_replaces_the_cli_prompt(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        log = tmp_path / "cli.jsonl"
+        monkeypatch.setenv("FAKE_CLI_LOG", str(log))
+        transport = ClaudeCliTransport(timeout=30)
+        turn = _turn()
+        del turn["system"]
+
+        stream = await transport.send_streaming(
+            _provider(_write_cli(tmp_path)), "", turn
+        )
+        try:
+            [event async for event in stream]
+        finally:
+            await stream.close()
+            await transport.close()
+
+        start = _start(log)
+        argv = start["argv"]
+        assert argv[argv.index("--system-prompt-file") + 1].endswith("system.md")
+        assert start["system"] == ""
 
     async def test_a_context_window_tag_reaches_the_cli_verbatim(
         self, monkeypatch, tmp_path
