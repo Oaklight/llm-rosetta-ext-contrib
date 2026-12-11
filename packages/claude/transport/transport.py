@@ -1428,15 +1428,19 @@ class _CliStream(UpstreamStream):
             else:
                 continue
             self._emit({"type": "content_block_stop", "index": index})
+        delta: dict[str, Any] = {
+            "stop_reason": result.get("stop_reason")
+            or message.get("stop_reason")
+            or _DEFAULT_STOP_REASON,
+            "stop_sequence": None,
+        }
+        details = _stop_details(result, message)
+        if details is not None:
+            delta["stop_details"] = details
         self._emit(
             {
                 "type": "message_delta",
-                "delta": {
-                    "stop_reason": result.get("stop_reason")
-                    or message.get("stop_reason")
-                    or _DEFAULT_STOP_REASON,
-                    "stop_sequence": None,
-                },
+                "delta": delta,
                 "usage": {
                     key: value
                     for key, value in result_usage.items()
@@ -2032,6 +2036,25 @@ class ClaudeCliTransport(UpstreamTransport):
             await stream.close()
 
 
+def _stop_details(
+    result: dict[str, Any] | None, message: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """The refusal details a turn carries, from the result or the message.
+
+    An upstream refusal arrives as ``stop_reason: "refusal"`` plus a
+    ``stop_details`` object naming the category and explanation.  The CLI
+    reports the whole message on the stream path; a synthesised or folded
+    response must carry the object too, or the client loses the reason.
+    """
+    for source in (result, message):
+        if not isinstance(source, dict):
+            continue
+        details = source.get("stop_details")
+        if isinstance(details, dict):
+            return details
+    return None
+
+
 def _response_body(
     assistant: dict[str, Any] | None,
     result: dict[str, Any] | None,
@@ -2071,6 +2094,9 @@ def _response_body(
             },
         },
     }
+    details = _stop_details(result, message)
+    if details is not None:
+        body["stop_details"] = details
     raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
     return UpstreamResponse(
         status_code=200,

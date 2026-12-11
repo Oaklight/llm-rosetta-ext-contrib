@@ -166,6 +166,26 @@ FAKE_CLI = textwrap.dedent(
         },
     }
 
+    if MODE == "refusal":
+        # An upstream refusal: the API answers 200 with an empty message, the
+        # refusal stop reason and the policy category in stop_details.
+        details = {
+            "type": "refusal",
+            "category": "reasoning_extraction",
+            "explanation": "This request was blocked as it seems to violate the terms.",
+        }
+        send({"type": "assistant", "message": {
+            "id": "msg_refusal", "type": "message", "role": "assistant",
+            "model": "claude-test", "content": [],
+            "stop_reason": "refusal", "stop_details": details,
+            "usage": {"input_tokens": 6, "output_tokens": 0},
+        }})
+        send({"type": "result", "subtype": "success", "is_error": False,
+              "num_turns": 1, "stop_reason": "refusal",
+              "stop_details": details,
+              "usage": {"input_tokens": 6, "output_tokens": 0}})
+        sys.exit(0)
+
     if MODE == "hang":
         time.sleep(60)
         sys.exit(0)
@@ -1536,6 +1556,43 @@ class TestTurn:
             event for event in events if event["type"] == "content_block_delta"
         )
         assert delta["delta"]["text"] == "Hello!"
+
+    async def test_a_refusal_is_synthesised_with_its_details(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "refusal")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+
+        stream = await transport.send_streaming(
+            _provider(_write_cli(tmp_path)), "", _turn()
+        )
+        try:
+            events = [event async for event in stream]
+        finally:
+            await stream.close()
+            await transport.close()
+
+        delta = next(event for event in events if event["type"] == "message_delta")
+        assert delta["delta"]["stop_reason"] == "refusal"
+        assert delta["delta"]["stop_details"] == {
+            "type": "refusal",
+            "category": "reasoning_extraction",
+            "explanation": "This request was blocked as it seems to violate the terms.",
+        }
+
+    async def test_a_folded_refusal_keeps_its_details(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("FAKE_CLI_MODE", "refusal")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+
+        response = await transport.send(_provider(_write_cli(tmp_path)), "", _turn())
+        await transport.close()
+
+        assert response.body is not None
+        assert response.body["stop_reason"] == "refusal"
+        assert response.body["content"] == []
+        assert response.body["stop_details"]["category"] == "reasoning_extraction"
 
     async def test_thinking_and_tool_use_are_synthesised(self, monkeypatch, tmp_path):
         monkeypatch.setenv("FAKE_CLI_MODE", "blocks")
