@@ -38,6 +38,7 @@ from llm_rosetta_ext.claude.transport.transport import (
     _quota_update,
     _response_body,
     _signal_tree,
+    _with_system_reminder,
     build_frames,
     conversation_session_id,
     make_restorer,
@@ -2148,6 +2149,41 @@ class TestToolInjection:
         assert body.body is not None
         assert body.body["content"][0]["type"] == "tool_use"
         assert body.body["stop_reason"] == "tool_use"
+
+
+class TestSystemReminder:
+    """``system_reminder`` rides the first user turn, not the system field."""
+
+    def test_a_string_content_keeps_its_text_after_the_reminder(self) -> None:
+        body = {"messages": [{"role": "user", "content": "hello"}]}
+
+        result = _with_system_reminder(body, "HOST")
+
+        content = result["messages"][0]["content"]
+        assert content == [
+            {"type": "text", "text": "<system-reminder>\nHOST\n</system-reminder>"},
+            {"type": "text", "text": "hello"},
+        ]
+
+    def test_the_injection_lands_on_the_first_user_turn(self) -> None:
+        body = {
+            "messages": [
+                {"role": "assistant", "content": [{"type": "text", "text": "ok"}]},
+                {"role": "user", "content": [{"type": "text", "text": "go"}]},
+            ]
+        }
+
+        result = _with_system_reminder(body, "HOST")
+
+        assert result["messages"][0] == body["messages"][0]
+        assert result["messages"][1]["content"][0]["text"].startswith(
+            "<system-reminder>"
+        )
+
+    def test_a_body_without_a_user_turn_is_unchanged(self) -> None:
+        body = {"messages": [{"role": "assistant", "content": "ok"}]}
+
+        assert _with_system_reminder(body, "HOST") is body
 
 
 class TestLaneQuota:
