@@ -320,6 +320,46 @@ def _content_blocks(content: Any) -> list[dict[str, Any]]:
     return [dict(block) for block in content if isinstance(block, dict)]
 
 
+#: The envelope the IR hoist transform wraps a mid-conversation system
+#: message's text in.  Kept identical so one message reads the same whether a
+#: gateway converter or this lane moved it into a user turn.
+_SYSTEM_OPEN = "<system>"
+_SYSTEM_CLOSE = "</system>"
+
+
+def _system_envelope(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Wrap a mid-conversation system message's text in ``<system>`` tags.
+
+    The CLI's stream-json input has no system role, while the Messages API
+    keeps one inline on current models, and a same-format request reaches this
+    lane verbatim.  The turn is therefore replayed as a user message carrying
+    the same envelope the IR hoist transform writes, so its position and text
+    survive and the model sees the marker it would see on a direct call.
+
+    Args:
+        blocks: The message's content blocks (copies; mutated freely).
+
+    Returns:
+        The blocks with the envelope on the first and last text block, or
+        sentinel text blocks around content that has none.
+    """
+    text_indices = [
+        index
+        for index, block in enumerate(blocks)
+        if isinstance(block.get("text"), str)
+    ]
+    if not text_indices:
+        return [
+            {"type": "text", "text": _SYSTEM_OPEN},
+            *blocks,
+            {"type": "text", "text": _SYSTEM_CLOSE},
+        ]
+    first, last = text_indices[0], text_indices[-1]
+    blocks[first]["text"] = f"{_SYSTEM_OPEN}\n{blocks[first]['text']}"
+    blocks[last]["text"] = f"{blocks[last]['text']}\n{_SYSTEM_CLOSE}"
+    return blocks
+
+
 def build_frames(body: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
     """Turn a Messages body into the CLI's system prompt and stdin frames.
 
@@ -334,6 +374,11 @@ def build_frames(body: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
     the second turn's cache marker and the relay's history check would see a
     shape the host never sent.  Merging before the CLI keeps one annotation
     per turn and lets the relay move the breakpoint onto the last block.
+
+    A mid-conversation system message is replayed as a user turn carrying the
+    IR hoist transform's ``<system>`` envelope: the CLI's stdin input cannot
+    replay a system role, but the message must keep its place in the
+    conversation.
 
     Args:
         body: The target-format request body.
@@ -353,12 +398,19 @@ def build_frames(body: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
         if not isinstance(message, dict):
             continue
         role = message.get("role")
-        if role not in ("user", "assistant"):
+        if role == "system":
+            blocks = _content_blocks(message.get("content"))
+            if not blocks:
+                continue
+            blocks = _system_envelope(blocks)
+            role = "user"
+        elif role in ("user", "assistant"):
+            blocks = _content_blocks(message.get("content"))
+        else:
             raise UpstreamConnectionError(
-                f"claude_cli: unsupported message role {role!r}; only user and "
-                "assistant can be replayed"
+                f"claude_cli: unsupported message role {role!r}; only user, "
+                "assistant and system can be replayed"
             )
-        blocks = _content_blocks(message.get("content"))
         if not blocks:
             continue
         if role == "user" and frames and frames[-1]["type"] == "user":

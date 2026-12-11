@@ -503,6 +503,72 @@ class TestFrames:
             "two",
         ]
 
+    def test_a_mid_conversation_system_turn_keeps_its_place(self) -> None:
+        # The Messages API keeps a ``system`` role inline on current models,
+        # and a same-format request reaches the lane verbatim; the CLI's stdin
+        # cannot replay that role, so the turn travels as a user envelope.
+        _system, frames = build_frames(
+            {
+                "messages": [
+                    {"role": "user", "content": "start"},
+                    {"role": "assistant", "content": "ok"},
+                    {"role": "system", "content": "be terse"},
+                    {"role": "user", "content": "next"},
+                ]
+            }
+        )
+
+        assert [frame["type"] for frame in frames] == ["user", "assistant", "user"]
+        assert [
+            block["text"]
+            for block in frames[2]["message"]["content"]
+            if block.get("type") == "text"
+        ] == ["<system>\nbe terse\n</system>", "next"]
+
+    def test_a_system_turn_wraps_its_text_beside_other_parts(self) -> None:
+        image = {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": "eA=="},
+        }
+        _system, frames = build_frames(
+            {
+                "messages": [
+                    {"role": "user", "content": "start"},
+                    {"role": "assistant", "content": "ok"},
+                    {
+                        "role": "system",
+                        "content": [image, {"type": "text", "text": "look"}],
+                    },
+                ]
+            }
+        )
+
+        assert frames[2]["message"]["content"] == [
+            image,
+            {"type": "text", "text": "<system>\nlook\n</system>"},
+        ]
+
+    def test_a_system_turn_without_text_gets_envelope_sentinels(self) -> None:
+        image = {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": "eA=="},
+        }
+        _system, frames = build_frames(
+            {
+                "messages": [
+                    {"role": "user", "content": "start"},
+                    {"role": "assistant", "content": "ok"},
+                    {"role": "system", "content": [image]},
+                ]
+            }
+        )
+
+        assert frames[2]["message"]["content"] == [
+            {"type": "text", "text": "<system>"},
+            image,
+            {"type": "text", "text": "</system>"},
+        ]
+
     def test_signed_assistant_blocks_survive_verbatim(self) -> None:
         thinking = {
             "type": "thinking",
