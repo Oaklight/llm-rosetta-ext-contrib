@@ -80,3 +80,26 @@ def test_the_manifest_and_project_versions_agree():
 
     assert match is not None
     assert match.group(1) == plugin["version"]
+
+
+def test_the_reasoning_policy_mirrors_the_anthropic_shim():
+    """The CLI's upstream is the same Messages API, so the policy must match.
+
+    ``unsigned_blocks: preserve`` is the part that matters in history: a
+    foreign reasoning block has no Anthropic signature, and sending it as an
+    unsigned ``thinking`` block is a 400 (#954).  The rest of the block
+    (thinking modes, effort, per-model overrides) is Anthropic's own support
+    matrix; a core change there is a prompt to update this leaf.
+    """
+    import llm_rosetta
+
+    builtin = (
+        Path(llm_rosetta.__file__).resolve().parent
+        / "shims"
+        / "builtin"
+        / "anthropic"
+        / "llm"
+        / "provider.yaml"
+    )
+    assert builtin.is_file(), builtin
+    assert _yaml(_LEAF)["reasoning"] == _yaml(builtin)["reasoning"]

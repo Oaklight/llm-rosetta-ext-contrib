@@ -44,6 +44,59 @@ logo: https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/claud
 # through the relay rewrite; see the header.
 default_capabilities: [text, vision, reasoning, tools]
 
+# The upstream behind the CLI is the same Messages API, so the reasoning policy
+# mirrors ``anthropic--messages`` (builtin, checked 2026-12-11).  Without it the
+# lane falls back to the format default ``as_is``: reasoning that arrived from
+# a signature-less format would be replayed as an unsigned ``thinking`` block,
+# which the API rejects (``400 ...thinking.signature: Field required``, #954).
+# ``unsigned_blocks: preserve`` keeps such reasoning in metadata instead.  The
+# per-model overrides are Anthropic's own support matrix; the CLI serves the
+# same models.
+reasoning:
+  thinking_modes:
+    auto: adaptive
+    enabled: enabled
+    disabled: disabled
+  effort_field: output_config.effort
+  effort_range: [low, max]
+
+  # Anthropic requires a signature on every thinking block in history, so
+  # reasoning that arrived from a signature-less format (chat_completions,
+  # google_generate, open_responses) cannot be replayed as-is.  Probed live
+  # 2026-10-13: `400 messages.N.content.0.thinking.signature: Field required`.
+  # The block is kept in metadata instead of being sent.  See #954.
+  unsigned_blocks: preserve
+  visibility_modes:
+    auto: summarized
+    concise: summarized
+    detailed: summarized
+    none: omitted
+  # Anthropic Official thinking support matrix (updated 2026-09-24):
+  #   Haiku 4.5:    enabled+budget only (adaptive → 400, effort → 400)
+  #   Sonnet 4.6:   both enabled+budget and adaptive work
+  #   Opus 4.5/4.6: both work
+  #   Opus 4.7/4.8: adaptive only (enabled → 400)
+  #   Sonnet 5:     adaptive only (enabled → 400)
+  #   Opus 5:       adaptive only (enabled → 400, disabled rejected at xhigh/max)
+  #   Opus 5.5:     adaptive only (both enabled and disabled → 400)
+  # Effort supported on: Sonnet 4.6, Opus 4.5-4.8, Sonnet 5, Opus 5, Opus 5.5,
+  #   Fable 5/5.1, Mythos 5/5.1. Haiku rejects it (400).
+  model_overrides:
+    claude-haiku-4-5-20251001:
+      thinking_modes: {enabled: enabled, disabled: disabled}
+      budget_ratio: 0.8
+      effort_field: none
+    claude-opus-4-7:
+      thinking_modes: {auto: adaptive, enabled: adaptive, disabled: disabled}
+    claude-opus-4-8:
+      thinking_modes: {auto: adaptive, enabled: adaptive, disabled: disabled}
+    claude-sonnet-5:
+      thinking_modes: {auto: adaptive, enabled: adaptive, disabled: disabled}
+    claude-opus-5:
+      thinking_modes: {auto: adaptive, enabled: adaptive, disabled: disabled}
+    claude-opus-5-5:
+      thinking_modes: {auto: adaptive, enabled: adaptive}
+
 connection:
   # The lane is reached by starting a process, not by dialing this host.  It
   # is a placeholder that must be a URL (the transport contract is shared with
