@@ -1243,6 +1243,11 @@ class _CliStream(UpstreamStream):
         self._last_kind: str | None = None
         self._assistant: dict[str, Any] | None = None
         self._result: dict[str, Any] | None = None
+        #: Blocks assembled from the CLI's stream events, by index.  The
+        #: whole ``assistant`` event omits thinking blocks, so a non-streaming
+        #: answer takes its content from here when the two disagree.
+        self._streamed: dict[int, dict[str, Any]] = {}
+        self._streamed_json: dict[int, str] = {}
 
     # -- UpstreamStream -----------------------------------------------------
 
@@ -1284,6 +1289,11 @@ class _CliStream(UpstreamStream):
     def result(self) -> dict[str, Any] | None:
         """The ``result`` event that settled the turn, if any."""
         return self._result
+
+    @property
+    def streamed_content(self) -> list[dict[str, Any]]:
+        """The content blocks assembled from the turn's stream events."""
+        return [self._streamed[index] for index in sorted(self._streamed)]
 
     @property
     def relay(self) -> Relay | None:
@@ -1470,6 +1480,7 @@ class _CliStream(UpstreamStream):
             payload = event.get("event")
             if isinstance(payload, dict):
                 self._saw_stream_event = True
+                self._track(payload)
                 self._emit(payload)
             return
         if kind == "assistant":
@@ -1486,6 +1497,53 @@ class _CliStream(UpstreamStream):
             return
         # ``system``, ``user`` and vendor-specific events carry no content
         # this lane uses.
+
+    def _track(self, payload: dict[str, Any]) -> None:
+        """Assemble the turn's content blocks from its stream events.
+
+        The CLI streams thinking deltas and signature deltas but omits the
+        thinking block from the whole ``assistant`` event it emits at the
+        end (measured on 2.1.299).  Keeping the streamed blocks lets a
+        non-streaming answer carry the reasoning the streaming client saw.
+        """
+        kind = payload.get("type")
+        index = payload.get("index")
+        if kind == "content_block_start" and isinstance(index, int):
+            block = payload.get("content_block")
+            if isinstance(block, dict):
+                self._streamed[index] = dict(block)
+            return
+        if kind == "content_block_delta" and isinstance(index, int):
+            block = self._streamed.get(index)
+            delta = payload.get("delta")
+            if not isinstance(block, dict) or not isinstance(delta, dict):
+                return
+            delta_kind = delta.get("type")
+            if delta_kind == "text_delta" and isinstance(delta.get("text"), str):
+                block["text"] = str(block.get("text") or "") + delta["text"]
+            elif delta_kind == "thinking_delta" and isinstance(
+                delta.get("thinking"), str
+            ):
+                block["thinking"] = str(block.get("thinking") or "") + delta["thinking"]
+            elif delta_kind == "signature_delta" and isinstance(
+                delta.get("signature"), str
+            ):
+                block["signature"] = delta["signature"]
+            elif delta_kind == "input_json_delta" and isinstance(
+                delta.get("partial_json"), str
+            ):
+                self._streamed_json[index] = (
+                    self._streamed_json.get(index, "") + delta["partial_json"]
+                )
+            return
+        if kind == "content_block_stop" and isinstance(index, int):
+            raw = self._streamed_json.pop(index, None)
+            block = self._streamed.get(index)
+            if raw is not None and isinstance(block, dict):
+                try:
+                    block["input"] = json.loads(raw) if raw else {}
+                except json.JSONDecodeError:
+                    pass
 
     def _emit(self, payload: dict[str, Any]) -> None:
         """Queue one outgoing event, remembering its kind."""
@@ -1874,6 +1932,7 @@ class ClaudeCliTransport(UpstreamTransport):
                 raise
             return refusal
         model = str(body.get("model") or "")
+        assistant = _with_streamed_thinking(assistant, stream.streamed_content)
         return _response_body(assistant, result, model, stream.readings)
 
     async def send_streaming(
@@ -2249,6 +2308,41 @@ class ClaudeCliTransport(UpstreamTransport):
             return stream.assistant, stream.result
         finally:
             await stream.close()
+
+
+def _with_streamed_thinking(
+    assistant: dict[str, Any] | None, streamed: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """Give a whole ``assistant`` message the thinking its stream carried.
+
+    The CLI's final ``assistant`` event omits ``thinking`` blocks, while the
+    turn's stream events carry them.  When the two disagree, the streamed
+    blocks are the complete answer and replace the message's content; the
+    message's other fields (id, model, usage) are kept.  With no thinking on
+    the stream, the whole message stays as the CLI emitted it.
+
+    Args:
+        assistant: The CLI's last whole ``assistant`` message, if any.
+        streamed: The blocks assembled from the turn's stream events.
+
+    Returns:
+        The message to build the response from, or *assistant* unchanged.
+    """
+    if not streamed:
+        return assistant
+    if not any(
+        isinstance(block, dict) and block.get("type") == "thinking"
+        for block in streamed
+    ):
+        return assistant
+    if assistant is None:
+        return {"role": "assistant", "content": streamed}
+    content = assistant.get("content")
+    if isinstance(content, list) and any(
+        isinstance(block, dict) and block.get("type") == "thinking" for block in content
+    ):
+        return assistant
+    return {**assistant, "content": streamed}
 
 
 def _stop_details(

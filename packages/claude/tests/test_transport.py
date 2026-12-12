@@ -304,6 +304,43 @@ FAKE_CLI = textwrap.dedent(
         send({"type": "stream_event", "event": {"type": "message_stop"}})
         send({"type": "assistant", "message": ASSISTANT})
         send(RESULT)
+    elif MODE == "thinking":
+        # The stream carries a thinking block and its signature; the whole
+        # ``assistant`` event the CLI emits afterwards omits the block, as
+        # 2.1.299 does.
+        send({"type": "stream_event", "event": {
+            "type": "message_start",
+            "message": {"id": "msg_test", "type": "message",
+                        "role": "assistant", "model": "claude-test",
+                        "content": [], "stop_reason": None,
+                        "usage": {"input_tokens": 11, "output_tokens": 0}}}})
+        send({"type": "stream_event", "event": {
+            "type": "content_block_start", "index": 0,
+            "content_block": {"type": "thinking", "thinking": "",
+                              "signature": ""}}})
+        send({"type": "stream_event", "event": {
+            "type": "content_block_delta", "index": 0,
+            "delta": {"type": "thinking_delta", "thinking": "Think first."}}})
+        send({"type": "stream_event", "event": {
+            "type": "content_block_delta", "index": 0,
+            "delta": {"type": "signature_delta", "signature": "sig-1"}}})
+        send({"type": "stream_event", "event": {
+            "type": "content_block_stop", "index": 0}})
+        send({"type": "stream_event", "event": {
+            "type": "content_block_start", "index": 1,
+            "content_block": {"type": "text", "text": ""}}})
+        send({"type": "stream_event", "event": {
+            "type": "content_block_delta", "index": 1,
+            "delta": {"type": "text_delta", "text": "Hello"}}})
+        send({"type": "stream_event", "event": {
+            "type": "content_block_stop", "index": 1}})
+        send({"type": "stream_event", "event": {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+            "usage": {"output_tokens": 3}}})
+        send({"type": "stream_event", "event": {"type": "message_stop"}})
+        send({"type": "assistant", "message": ASSISTANT})
+        send(RESULT)
     elif MODE == "whole":
         send({"type": "assistant", "message": ASSISTANT})
         send(RESULT)
@@ -1771,6 +1808,24 @@ class TestTurn:
         assert facts["usage"]["output_tokens"] == 3
         assert facts["total_cost_usd"] == 0.0123
         assert facts["model_usage"]["claude-test"]["contextWindow"] == 200000
+
+    async def test_non_streaming_keeps_the_streams_thinking(
+        self, monkeypatch, tmp_path
+    ):
+        """The CLI's whole ``assistant`` event omits thinking; the stream has it."""
+        monkeypatch.setenv("FAKE_CLI_MODE", "thinking")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+
+        response = await transport.send(_provider(_write_cli(tmp_path)), "", _turn())
+        await transport.close()
+
+        assert response.body is not None
+        content = response.body["content"]
+        assert [block["type"] for block in content] == ["thinking", "text"]
+        assert content[0]["thinking"] == "Think first."
+        assert content[0]["signature"] == "sig-1"
+        assert content[1]["text"] == "Hello"
 
     async def test_the_stream_reports_the_lane_accounting(self, monkeypatch, tmp_path):
         monkeypatch.setenv("FAKE_CLI_MODE", "stream")

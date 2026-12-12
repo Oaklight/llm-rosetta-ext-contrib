@@ -43,7 +43,9 @@ with its stop details instead of being answered by a hidden model. The
 fallback map covers the cyber, bio and frontier_llm flags only — it does not
 answer `reasoning_extraction`. A replayed assistant turn loses its thinking
 block in the CLI; the relay puts the host's signed block back, so reasoning is
-replayed as a thinking block, never as text.
+replayed as a thinking block, never as text. A non-streaming answer takes its
+content from the turn's stream events when the CLI's whole assistant message
+omits the thinking block.
 
 **Risk:** Anthropic's terms may not allow driving its CLI from another client.
 Account suspension is possible. Use this lane at your own risk, and
