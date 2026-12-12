@@ -134,6 +134,9 @@ FAKE_CLI = textwrap.dedent(
              "CLAUDE_CODE_DISABLE_FILE_MENTIONS",
              "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
              "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
+             "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK",
+             "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS",
+             "CLAUDE_CODE_DISABLE_POLICY_SKILLS",
              "DISABLE_AUTO_COMPACT",
              "DISABLE_COMPACT",
              "ENABLE_TOOL_SEARCH",
@@ -1510,6 +1513,9 @@ class TestTurn:
             "CLAUDE_CODE_DISABLE_FILE_MENTIONS",
             "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
             "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
+            "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK",
+            "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS",
+            "CLAUDE_CODE_DISABLE_POLICY_SKILLS",
             "DISABLE_AUTO_COMPACT",
             "DISABLE_COMPACT",
             "ENABLE_TOOL_SEARCH",
@@ -1540,6 +1546,9 @@ class TestTurn:
         assert env["DISABLE_COMPACT"] == "1"
         assert env["ENABLE_TOOL_SEARCH"] == "false"
         assert env["CLAUDE_CODE_MAX_RETRIES"] == "0"
+        assert env["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"] == "1"
+        assert env["CLAUDE_CODE_DISABLE_BUNDLED_SKILLS"] == "1"
+        assert env["CLAUDE_CODE_DISABLE_POLICY_SKILLS"] == "1"
 
     async def test_an_empty_system_prompt_passes_no_system_flag(
         self, monkeypatch, tmp_path
@@ -2184,6 +2193,91 @@ class TestSystemReminder:
         body = {"messages": [{"role": "assistant", "content": "ok"}]}
 
         assert _with_system_reminder(body, "HOST") is body
+
+
+class TestThinkingReplay:
+    """The CLI drops thinking from a replay; the host's signed blocks go back."""
+
+    @staticmethod
+    def _host(blocks: list[dict]) -> dict:
+        return {
+            "model": "claude-test",
+            "messages": [
+                {"role": "user", "content": "What is 2+2?"},
+                {"role": "assistant", "content": blocks},
+                {"role": "user", "content": "And 3+3?"},
+            ],
+        }
+
+    @staticmethod
+    def _cli() -> dict:
+        """The body the CLI builds: the assistant turn keeps only its text."""
+        return {
+            "model": "claude-test",
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "What is 2+2?"}]},
+                {"role": "assistant", "content": [{"type": "text", "text": "4"}]},
+                {"role": "user", "content": [{"type": "text", "text": "And 3+3?"}]},
+            ],
+        }
+
+    def test_a_signed_thinking_block_is_put_back_first(self) -> None:
+        host = self._host(
+            [
+                {"type": "thinking", "thinking": "Easy sum.", "signature": "sig"},
+                {"type": "text", "text": "4"},
+            ]
+        )
+
+        body = make_restorer(host)(self._cli())
+
+        content = body["messages"][1]["content"]
+        assert [block["type"] for block in content] == ["thinking", "text"]
+        assert content[0]["signature"] == "sig"
+
+    def test_a_signatureless_block_is_left_out(self) -> None:
+        host = self._host(
+            [
+                {"type": "thinking", "thinking": "From another format."},
+                {"type": "text", "text": "4"},
+            ]
+        )
+
+        body = make_restorer(host)(self._cli())
+
+        assert [block["type"] for block in body["messages"][1]["content"]] == ["text"]
+
+    def test_a_redacted_block_is_put_back(self) -> None:
+        host = self._host(
+            [
+                {"type": "redacted_thinking", "data": "b3BhcXVl"},
+                {"type": "text", "text": "4"},
+            ]
+        )
+
+        body = make_restorer(host)(self._cli())
+
+        content = body["messages"][1]["content"]
+        assert [block["type"] for block in content] == ["redacted_thinking", "text"]
+
+    def test_a_turn_that_already_has_thinking_is_not_duplicated(self) -> None:
+        host = self._host(
+            [
+                {"type": "thinking", "thinking": "Easy sum.", "signature": "sig"},
+                {"type": "text", "text": "4"},
+            ]
+        )
+        cli = self._cli()
+        cli["messages"][1]["content"].insert(
+            0, {"type": "thinking", "thinking": "Easy sum.", "signature": "sig"}
+        )
+
+        body = make_restorer(host)(cli)
+
+        assert [block["type"] for block in body["messages"][1]["content"]] == [
+            "thinking",
+            "text",
+        ]
 
 
 class TestLaneQuota:

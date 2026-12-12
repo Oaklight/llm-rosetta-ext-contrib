@@ -34,6 +34,17 @@ may override any key. The shim documents each option beside its default:
 | `fallbacks` | Model ids the API may answer from when the requested model refuses (Anthropic's server-side-fallback beta). Empty by default. |
 | `system_prompt` | `system_reminder` (default) keeps the CLI's prompt and prepends the host's system text to the first user turn as a `<system-reminder>`; `default_system` appends it after the CLI's prompt with `--append-system-prompt-file`. No mode replaces the CLI's prompt, and the CLI's stdin cannot replay a system role. |
 
+## What the CLI is not allowed to add
+
+The transport runs the CLI under a fixed environment: memory, CLAUDE.md, file
+mentions, native compaction and titles are off, as are the bundled and policy
+skills; the CLI's own refusal fallback is off, so a refusal reaches the client
+with its stop details instead of being answered by a hidden model. The
+fallback map covers the cyber, bio and frontier_llm flags only — it does not
+answer `reasoning_extraction`. A replayed assistant turn loses its thinking
+block in the CLI; the relay puts the host's signed block back, so reasoning is
+replayed as a thinking block, never as text.
+
 **Risk:** Anthropic's terms may not allow driving its CLI from another client.
 Account suspension is possible. Use this lane at your own risk, and
 preferably with a secondary account.

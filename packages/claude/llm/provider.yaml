@@ -32,6 +32,22 @@
 # The CLI's own tool set is off (`--tools ""`), session persistence is off,
 # and one turn is one process.  A gateway deployment should cap concurrency
 # per lane: each turn costs roughly 250 MB.
+#
+# The CLI runs under the gateway's deterministic environment: memory, CLAUDE.md,
+# file mentions, native compaction and titles are off; its own refusal fallback
+# is off (the lane answers one model — a silent switch would put another model's
+# answer under the host's model id, and the refusal's stop details are what the
+# client should see); bundled and policy skills are off.  The refusal fallback
+# map covers the cyber, bio and frontier_llm flags only, not
+# reasoning_extraction, so switching it off changes nothing for that refusal
+# (checked against 2.1.299's embedded source).
+#
+# The CLI drops an assistant turn's thinking block from a replay; the relay
+# puts the host's signed block back in front of that turn's content, so the
+# history keeps its reasoning as thinking, never as text.  A signature-less
+# block (converted from a format without signatures) is not replayed: the API
+# would refuse it with 400 thinking.signature, and the shim's
+# `unsigned_blocks: preserve` keeps it in metadata instead.
 name: claude--messages
 model_type: llm
 format: messages

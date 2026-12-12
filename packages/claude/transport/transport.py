@@ -288,6 +288,20 @@ _FIXED_ENV: dict[str, str] = {
     # The relay admits one upstream request per turn.  A retry can never
     # succeed, and native's own backoff would hold the process slot.
     "CLAUDE_CODE_MAX_RETRIES": "0",
+    # Native can switch models on its own when the API refuses a request
+    # (a policy flag).  The lane answers one model: a silent switch would
+    # return a different model's answer under the host's model id, and the
+    # refusal's own stop details are what the client should see.  Native's
+    # fallback map covers the cyber, bio and frontier_llm flags only;
+    # reasoning_extraction is not in it, so this switch changes nothing
+    # there (measured against 2.1.299's embedded source).  A shim that
+    # wants the switch sets the option to "0".
+    "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1",
+    # The lane carries no skills and disables slash commands.  Native's
+    # bundled and policy skills would otherwise add instructions to the
+    # replayed prefix.
+    "CLAUDE_CODE_DISABLE_BUNDLED_SKILLS": "1",
+    "CLAUDE_CODE_DISABLE_POLICY_SKILLS": "1",
     # Tools reach the model through the relay rewrite, not native's tool
     # search, which would add its own inventory to the request.
     "ENABLE_TOOL_SEARCH": "false",
@@ -716,6 +730,13 @@ def make_restorer(
     injection is independent of that check — a reshaped history is still a
     turn whose tools must reach the model.
 
+    Native also drops an assistant turn's ``thinking`` blocks from the
+    replayed history (measured on 2.1.299: the stdin frame keeps the text and
+    ``tool_use`` blocks, the ``thinking`` block is gone).  The host's blocks
+    carry the signature the API issued, so they are put back in front of the
+    assistant content they belong to — a signature-less block would be
+    refused with ``400 thinking.signature`` and stays in metadata.
+
     Args:
         host_body: The target-format body the gateway received.
         expected: The number of messages this lane sent to the CLI, after
@@ -761,6 +782,7 @@ def make_restorer(
             # the host's five-minute one, which the API refuses — and the body
             # must stay within the four-breakpoint limit.
             _trim_breakpoints(body)
+        body = _restore_thinking(body, host_body)
         if isinstance(host_tools, list) and host_tools:
             body = {**body, "tools": _without_cache_control(host_tools)}
             if host_choice is not None:
@@ -770,6 +792,87 @@ def make_restorer(
         return body
 
     return restore
+
+
+def _signed_thinking(message: dict[str, Any]) -> list[dict[str, Any]]:
+    """The assistant turn's thinking blocks the API will accept on replay.
+
+    A ``thinking`` block needs the signature the API issued; a
+    ``redacted_thinking`` block carries opaque ``data`` instead.  A block
+    from a signature-less source has neither and is left out.
+
+    Args:
+        message: One assistant message from the host body.
+
+    Returns:
+        The blocks to put back, in their original order.
+    """
+    content = message.get("content")
+    if not isinstance(content, list):
+        return []
+    kept: list[dict[str, Any]] = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "thinking" and block.get("signature"):
+            kept.append(block)
+        elif block.get("type") == "redacted_thinking" and block.get("data"):
+            kept.append(block)
+    return kept
+
+
+def _restore_thinking(
+    body: dict[str, Any], host_body: dict[str, Any]
+) -> dict[str, Any]:
+    """Put the host's signed thinking blocks back on the assistant turns.
+
+    The CLI replays an assistant turn's text and ``tool_use`` blocks but not
+    its ``thinking`` block.  The host's history still has it, with the
+    signature the API issued, so the message the model sees keeps the
+    reasoning the conversation was built on.  Assistants are paired in
+    order, which is how the replay preserves them; a turn that already
+    carries thinking is left alone.
+
+    Args:
+        body: The forwarded body, after the conversation was restored.
+        host_body: The target-format body the gateway received.
+
+    Returns:
+        The body with the host's thinking blocks, or *body* unchanged.
+    """
+    host_assistants = [
+        message
+        for message in host_body.get("messages") or []
+        if isinstance(message, dict) and message.get("role") == "assistant"
+    ]
+    messages = body.get("messages")
+    if not host_assistants or not isinstance(messages, list):
+        return body
+    position = 0
+    updated: list[Any] = []
+    changed = False
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            updated.append(message)
+            continue
+        if position >= len(host_assistants):
+            updated.append(message)
+            continue
+        blocks = _signed_thinking(host_assistants[position])
+        position += 1
+        content = message.get("content")
+        if not blocks or not isinstance(content, list):
+            updated.append(message)
+            continue
+        kinds = {block.get("type") for block in content if isinstance(block, dict)}
+        if "thinking" in kinds or "redacted_thinking" in kinds:
+            updated.append(message)
+            continue
+        updated.append({**message, "content": [*blocks, *content]})
+        changed = True
+    if not changed:
+        return body
+    return {**body, "messages": updated}
 
 
 def _with_system_reminder(body: dict[str, Any], reminder: str) -> dict[str, Any]:
