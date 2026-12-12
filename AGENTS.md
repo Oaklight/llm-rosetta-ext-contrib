@@ -19,6 +19,35 @@ Rules for coding agents working in this repository.
 
 `plugin.yaml` keys: `id`, `name`, `version`, `maturity` (`experimental|beta|stable`), `tags`, `requires.surface`, `requires.ir`, `provides.shims`, `provides.transports`, `provides.commands` (a verb-to-summary mapping: `llm-rosetta <id> <verb>`; the folder's `commands.py` exposes `COMMANDS`), `external` (name, check, minimum, install_hint), `platforms`, `summary.en`, `summary.zh`.
 
+## Creating an extension
+
+Use the CLI, not a copy of an existing folder:
+
+```bash
+llm-rosetta ext new <id> --dest packages
+# options: --name "Display Name" --provides shims,transports,commands
+#          --format <format>   (shim lane; default chat_completions)
+#          --verb <VERB>       (commands kind; repeat; -> llm-rosetta <id> <VERB>)
+```
+
+`ext new` writes the skeleton from the same templates `ext check` enforces: `plugin.yaml`, `pyproject.toml`, `__init__.py`, `provider.yaml`, a lane under `llm/<format>/`, `tests/` and `README.md`. It prints the next step (`llm-rosetta ext check packages/<id>`).
+
+Then:
+
+1. Edit `plugin.yaml` (`summary`, `maturity`, `requires`, `tags`, `provides`) and `pyproject.toml` (description; keep the `llm_rosetta_ext.<id>` package-dir and entry point, `requires-python = ">=3.10"`).
+2. Write the `provider.yaml` lanes; declare every credential the user must supply.
+3. Import only stdlib and `llm_rosetta.contracts.*`.
+4. Add tests; run `python scripts/check_layout.py`, `llm-rosetta ext check packages/<id>` and the package's tests.
+5. Run `python scripts/gen_readme_table.py` to regenerate the README extension table (CI fails on a stale one); do not hand-edit the table.
+
+## Versioning and releases
+
+- Each extension is versioned independently; there is no repository-wide version.
+- The version lives in `plugin.yaml`, `pyproject.toml` and, when present, `__init__.py` (`__version__`). All of them must agree.
+- Do not bump the version in a feature or fix pull request. Versions are bumped only at release time, in one `chore: bump ...` commit, and only for the extensions whose folders changed since the previous release tag.
+- The *Release* workflow (manual, tag `rYYYY.MM.DD[-N]`) rebuilds every wheel from a clean copy and merges the previous release's `index.json`; an extension whose version did not change keeps its previous index entry.
+- Maturity is per extension and independent of the version: `experimental` → `beta` (tests plus one dated live verification) → `stable`.
+
 ## Rules that cost us before
 
 - Credentials stay in the vendor's own store or in the gateway's credential block. Never write a token to a file in the extension.
