@@ -301,6 +301,32 @@ class ClaudeCliExchange(BaseAuthExchange):
             )
         return _summary(ctx, data or {})
 
+    def next_refresh_at(self, ctx: AuthContext) -> float | None:
+        """When the stored Claude OAuth token expires (seconds since epoch)."""
+        # The CLI is vendor-managed — the panel never mints a token, so the
+        # refresh deadline must be read from the CLI's own status or store.
+        # `claude auth status --json` does not carry expiry, so fall back to
+        # the credentials file the CLI writes beside that status.
+        data = _status(ctx)
+        raw = (data or {}).get("expiresAt")
+        if raw is None:
+            # Credentials file: CLAUDE_CONFIG_DIR/.credentials.json or ~/.claude/.credentials.json
+            import os
+
+            cfg = _acp_env(ctx).get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+            try:
+                cred = __import__("json").loads(Path(cfg, ".credentials.json").read_text())
+                raw = (cred.get("claudeAiOauth") or {}).get("expiresAt")
+            except Exception:
+                return None
+        try:
+            at = float(raw) / 1000.0 if isinstance(raw, (int, float)) and raw > 1e12 else float(raw)  # type: ignore[arg-type]
+        except Exception:
+            return None
+        if not (0 < at < 4102444800):
+            return None
+        return at
+
     def revoke(self, ctx: AuthContext) -> bool:
         """Sign the CLI out locally; the vendor offers no revoke endpoint here."""
         executable = _executable(ctx)
