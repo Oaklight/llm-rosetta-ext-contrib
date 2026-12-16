@@ -1,12 +1,23 @@
 # claude
 
-Anthropic Claude through the vendor's own CLI. One shim, one transport:
+Anthropic Claude through the vendor's own CLI. One shim, one transport, and three CLI commands:
 
 | Provides | What it is |
 |---|---|
 | `claude--messages` | The official Claude Code CLI as a model client, through a loopback relay (`claude_cli` transport) |
+| `init`, `config`, `login` | `llm-rosetta claude` commands that edit and inspect the gateway config and start the vendor sign-in |
 
-The lane leaves the credential in the CLI's own login store. Sign in on the gateway host with `claude auth login --claudeai`.
+The lane leaves the credential in the CLI's own login store. Sign in from the admin panel's **Sign in** button, with `llm-rosetta claude login`, or directly on the gateway host with `claude auth login --claudeai` using the lane's `CLAUDE_CONFIG_DIR` (by default `<data>/lanes/claude/claude`).
+
+## Commands
+
+```bash
+llm-rosetta claude init [--provider claude]    # add the claude--messages provider
+llm-rosetta claude config [--json]            # show only the Claude part of the config
+llm-rosetta claude login [--provider claude]  # start the vendor sign-in flow
+```
+
+`init` leaves an existing provider entry untouched, so its `transport_options` and other settings survive a re-run. `config --json` prints only the filtered Claude providers, models and references; the non-JSON form is a short summary. `login` drives the CLI's own sign-in through the gateway's `credential --json` command and prints the token-free account summary, never a credential record.
 
 The plan windows are read without a model turn: the shim's `quota.local` command sends a `get_usage` control request to the CLI, and `llm/quota.py` decodes its `rate_limits` answer.
 

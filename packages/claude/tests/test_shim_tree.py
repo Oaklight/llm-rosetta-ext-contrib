@@ -82,6 +82,14 @@ def test_the_manifest_and_project_versions_agree():
     assert match.group(1) == plugin["version"]
 
 
+def test_the_package_version_agrees_with_the_manifest():
+    from llm_rosetta_ext.claude import __version__
+
+    plugin = _yaml(_FOLDER / "plugin.yaml")
+
+    assert __version__ == plugin["version"]
+
+
 def test_the_reasoning_policy_mirrors_the_anthropic_shim():
     """The CLI's upstream is the same Messages API, so the policy must match.
 
