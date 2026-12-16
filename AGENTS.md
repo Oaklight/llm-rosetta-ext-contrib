@@ -30,7 +30,7 @@ llm-rosetta ext new <id> --dest packages
 #          --verb <VERB>       (commands kind; repeat; -> llm-rosetta <id> <VERB>)
 ```
 
-`ext new` writes the skeleton from the same templates `ext check` enforces: `plugin.yaml`, `pyproject.toml`, `__init__.py`, `provider.yaml`, a shim leaf at `llm/provider.yaml` (its `format:` field names the format; a type with several formats uses `llm/<format>/provider.yaml` leaves), `tests/` and `README.md`. It prints the next step (`llm-rosetta ext check packages/<id>`).
+`ext new` writes the skeleton from the same templates `ext check` enforces: `plugin.yaml`, `pyproject.toml`, `__init__.py`, `provider.yaml`, a lane under `llm/<format>/`, `tests/` and `README.md`. It prints the next step (`llm-rosetta ext check packages/<id>`).
 
 Then:
 
@@ -45,7 +45,7 @@ Then:
 - Each extension is versioned independently; there is no repository-wide version.
 - The version lives in `plugin.yaml`, `pyproject.toml` and, when present, `__init__.py` (`__version__`). All of them must agree.
 - Do not bump the version in a feature or fix pull request. Versions are bumped only at release time, in one `chore: bump ...` commit, and only for the extensions whose folders changed since the previous release tag.
-- The *Release* workflow (manual, tag `rYYYY.MM.DD[-N]`) rebuilds every wheel from the current tree and merges the previous release's `index.json`: a rebuilt extension's entry for that version is replaced with the new wheel URL, while entries for other versions stay. An unchanged version therefore does not keep its previous wheel URL.
+- The *Release* workflow (manual, tag `rYYYY.MM.DD[-N]`) rebuilds every wheel from a clean copy and merges the previous release's `index.json`; an extension whose version did not change keeps its previous index entry.
 - Maturity is per extension and independent of the version: `experimental` → `beta` (tests plus one dated live verification) → `stable`.
 
 ## Rules that cost us before
