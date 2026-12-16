@@ -15,7 +15,7 @@ packages/
     plugin.yaml          kind, version, maturity, requires, provides, external
     README.md
     __init__.py          the folder is the package (imported as llm_rosetta_ext.<id>, a PEP 420 namespace package)
-    provider.yaml        shim tree (llm/<format>/provider.yaml)
+    provider.yaml        shim tree (a lone lane at llm/provider.yaml; llm/<format>/provider.yaml with more)
     auth.py quota.py     sidecars (optional)
     transport/           a lane's code (optional)
     tests/
@@ -68,6 +68,6 @@ This table is generated from the `plugin.yaml` files and each vendor `provider.y
 
 ## Status
 
-All twenty-one extensions load through `llm-rosetta ext`. CI builds each wheel from a clean copy, loads it with core (`scripts/check_wheels.py`), runs `llm-rosetta ext check` and the tests of the changed packages. The *Release* workflow (`.github/workflows/release.yml`, run by hand with a tag) publishes the wheels and `index.json`; it has not been run yet.
+All twenty-one extensions load through `llm-rosetta ext`. CI builds each wheel from a clean copy, loads it with core (`scripts/check_wheels.py`), runs `llm-rosetta ext check` and the tests of the changed packages. The *Release* workflow (`.github/workflows/release.yml`, run by hand with a tag such as `r2026.12.11`) publishes the wheels and `index.json`.
 
 Still open: a smoke test against the Nuitka gateway binary.

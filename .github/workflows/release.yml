@@ -13,8 +13,7 @@ permissions:
   contents: write
 
 env:
-  CORE_SPEC: "llm-rosetta>=0.14.0.dev45"
-  CORE_INDEX: "https://test.pypi.org/simple/"
+  CORE_SPEC: "llm-rosetta>=0.14.0"
 
 jobs:
   release:
@@ -24,7 +23,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install --pre "$CORE_SPEC" --extra-index-url "$CORE_INDEX"
+      - run: python -m pip install "$CORE_SPEC"
       - name: Check before publishing
         run: |
           python scripts/check_layout.py

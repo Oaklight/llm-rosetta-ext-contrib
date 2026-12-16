@@ -5,7 +5,7 @@ Rules for coding agents working in this repository.
 ## Shape
 
 - An extension is `packages/<id>/` with `plugin.yaml`, `pyproject.toml`, `README.md`, `__init__.py` (the folder is the package, imported as `llm_rosetta_ext.<id>`; the parent `llm_rosetta_ext` is a PEP 420 namespace and must never get an `__init__.py`) and `tests/`.
-- One pull request changes one extension. Repo-level files (`scripts/`, `skills/`, CI) go in their own pull request.
+- One pull request changes one extension; the generated README extension table travels in that pull request. Other repo-level files (`scripts/`, `skills/`, CI) go in their own pull request.
 - Run `python scripts/check_layout.py` before you push; CI also runs `llm-rosetta ext check`, `scripts/check_wheels.py` and the tests of the changed packages.
 - `requires-python` is core's floor (`>=3.10`); `check_layout.py` enforces it.
 
@@ -30,22 +30,22 @@ llm-rosetta ext new <id> --dest packages
 #          --verb <VERB>       (commands kind; repeat; -> llm-rosetta <id> <VERB>)
 ```
 
-`ext new` writes the skeleton from the same templates `ext check` enforces: `plugin.yaml`, `pyproject.toml`, `__init__.py`, `provider.yaml`, a lane under `llm/<format>/`, `tests/` and `README.md`. It prints the next step (`llm-rosetta ext check packages/<id>`).
+`ext new` writes the skeleton from the same templates `ext check` enforces: `plugin.yaml`, `pyproject.toml`, `__init__.py`, `README.md`, `tests/`, a vendor `provider.yaml` and `llm/provider.yaml` for the shims kind, `transport/` for transports, and `commands.py` for commands. It prints the next step (`llm-rosetta ext check packages/<id>`).
 
 Then:
 
 1. Edit `plugin.yaml` (`summary`, `maturity`, `requires`, `tags`, `provides`) and `pyproject.toml` (description; keep the `llm_rosetta_ext.<id>` package-dir and entry point, `requires-python = ">=3.10"`).
-2. Write the `provider.yaml` lanes; declare every credential the user must supply.
+2. Write the lane files for the kinds you provide. A first shim lane sits at `llm/provider.yaml`; a second lane under the same model type moves both to `llm/<format>/provider.yaml`. Declare every credential the user must supply.
 3. Import only stdlib and `llm_rosetta.contracts.*`.
-4. Add tests; run `python scripts/check_layout.py`, `llm-rosetta ext check packages/<id>` and the package's tests.
+4. Add tests; run `python scripts/check_layout.py`, `llm-rosetta ext check packages/<id>` and `python -m pytest packages/<id> -q`.
 5. Run `python scripts/gen_readme_table.py` to regenerate the README extension table (CI fails on a stale one); do not hand-edit the table.
 
 ## Versioning and releases
 
 - Each extension is versioned independently; there is no repository-wide version.
-- The version lives in `plugin.yaml`, `pyproject.toml` and, when present, `__init__.py` (`__version__`). All of them must agree.
+- The version lives in `plugin.yaml` and `pyproject.toml`, which must agree (`llm-rosetta ext check` enforces it). An `__init__.py` that exposes `__version__` must use the same version.
 - Do not bump the version in a feature or fix pull request. Versions are bumped only at release time, in one `chore: bump ...` commit, and only for the extensions whose folders changed since the previous release tag.
-- The *Release* workflow (manual, tag `rYYYY.MM.DD[-N]`) rebuilds every wheel from a clean copy and merges the previous release's `index.json`; an extension whose version did not change keeps its previous index entry.
+- The *Release* workflow (manual, tag `rYYYY.MM.DD[-N]`) rebuilds every wheel from a clean copy and merges the previous release's `index.json` (older versions stay installable); a version rebuilt in this run replaces its earlier entry.
 - Maturity is per extension and independent of the version: `experimental` → `beta` (tests plus one dated live verification) → `stable`.
 
 ## Rules that cost us before
