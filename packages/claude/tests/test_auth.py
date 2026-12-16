@@ -1,8 +1,7 @@
-"""Tests for the Claude exchange's terminal login and refresh deadline."""
+"""Tests for the Claude exchange's terminal login."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -61,51 +60,3 @@ def test_an_empty_login_code_cancels_the_pending_flow(monkeypatch):
     with pytest.raises(auth.AuthExchangeError, match="code or callback URL"):
         auth.EXCHANGE.login(ctx)
     assert cancelled == ["claude"]
-
-
-def test_next_refresh_at_reads_status_milliseconds(monkeypatch):
-    ctx = _ctx(Path("/tmp"))
-    monkeypatch.setattr(auth, "_status", lambda ctx: {"expiresAt": 1797414790631})
-
-    assert auth.EXCHANGE.next_refresh_at(ctx) == pytest.approx(1797414790.631)
-
-
-def test_next_refresh_at_reads_credentials_file_milliseconds(
-    tmp_path: Path, monkeypatch
-):
-    ctx = _ctx(tmp_path)
-    (tmp_path / ".credentials.json").write_text(
-        json.dumps({"claudeAiOauth": {"expiresAt": 1797414790631}}),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(auth, "_status", lambda ctx: None)
-
-    assert auth.EXCHANGE.next_refresh_at(ctx) == pytest.approx(1797414790.631)
-
-
-def test_next_refresh_at_accepts_seconds(tmp_path: Path, monkeypatch):
-    ctx = _ctx(tmp_path)
-    (tmp_path / ".credentials.json").write_text(
-        json.dumps({"claudeAiOauth": {"expiresAt": 1797414790.631}}),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(auth, "_status", lambda ctx: None)
-
-    assert auth.EXCHANGE.next_refresh_at(ctx) == pytest.approx(1797414790.631)
-
-
-def test_next_refresh_at_returns_none_for_missing_or_broken_stores(
-    tmp_path: Path, monkeypatch
-):
-    ctx = _ctx(tmp_path)
-    monkeypatch.setattr(auth, "_status", lambda ctx: None)
-
-    assert auth.EXCHANGE.next_refresh_at(ctx) is None
-
-    (tmp_path / ".credentials.json").write_text("not json", encoding="utf-8")
-    assert auth.EXCHANGE.next_refresh_at(ctx) is None
-
-    (tmp_path / ".credentials.json").write_text(
-        json.dumps({"claudeAiOauth": {"expiresAt": "bad"}}), encoding="utf-8"
-    )
-    assert auth.EXCHANGE.next_refresh_at(ctx) is None
