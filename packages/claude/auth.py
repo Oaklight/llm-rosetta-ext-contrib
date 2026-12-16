@@ -23,8 +23,10 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 from llm_rosetta.contracts.auth import (
@@ -36,6 +38,7 @@ from llm_rosetta.contracts.auth import (
 from llm_rosetta.contracts.cli_login import (
     CliLoginError,
     begin_cli_login,
+    cancel_cli_login,
     complete_cli_login,
     run_capture,
     subprocess_env,
@@ -228,6 +231,37 @@ def _summary(ctx: AuthContext, data: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
+def _ask_for_code(pending: dict[str, Any]) -> str:
+    """Show the authorization page and read the pasted code from the terminal.
+
+    The gateway's ``credential --json`` command captures our stdout and stderr,
+    so a prompt written there would never reach the operator.  Write to the
+    controlling terminal when there is one, and fall back to stdin for a pipe
+    or a test.
+    """
+    url = pending.get("authorization_url")
+    label = pending.get("paste_label") or (
+        "Paste the code the Claude page shows, or the full callback URL"
+    )
+    lines: list[str] = []
+    if isinstance(url, str) and url:
+        lines.append(f"Open this URL to sign in:\n{url}")
+    lines.append(str(label))
+    prompt = "\n".join(lines) + "\nCode: "
+    try:
+        tty = open("/dev/tty", "r+", encoding="utf-8", buffering=1)
+    except OSError:
+        print(prompt, end="", file=sys.stderr, flush=True)
+        try:
+            return input().strip()
+        except EOFError:
+            return ""
+    with tty:
+        tty.write(prompt)
+        tty.flush()
+        return tty.readline().strip()
+
+
 class ClaudeCliExchange(BaseAuthExchange):
     """Drive Claude Code's own subscription sign-in from the admin panel."""
 
@@ -262,6 +296,21 @@ class ClaudeCliExchange(BaseAuthExchange):
         if not _signed_in(data):
             return None
         return _summary(ctx, data or {})
+
+    def login(self, ctx: AuthContext) -> dict[str, Any]:
+        """Drive the vendor CLI's sign-in from the terminal, start to finish.
+
+        The gateway's ``credential`` command calls this method for a
+        ``vendor_managed`` exchange.  It runs the same browser flow the admin
+        panel uses and returns the token-free summary; this lane keeps its
+        token in the CLI's own profile, not in a credential record.
+        """
+        pending = self.begin_login(ctx)
+        code = _ask_for_code(pending)
+        if not code:
+            cancel_cli_login(ctx.provider)
+            raise AuthExchangeError("a code or callback URL is required")
+        return self.complete_login(ctx, code)
 
     def begin_login(self, ctx: AuthContext) -> dict[str, Any]:
         """Run ``claude auth login --claudeai`` and return its URL.
@@ -311,18 +360,25 @@ class ClaudeCliExchange(BaseAuthExchange):
         raw = (data or {}).get("expiresAt")
         if raw is None:
             # Credentials file: CLAUDE_CONFIG_DIR/.credentials.json or ~/.claude/.credentials.json
-            import os
-
-            cfg = _acp_env(ctx).get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+            cfg = _acp_env(ctx).get("CLAUDE_CONFIG_DIR") or str(Path.home() / ".claude")
             try:
-                cred = __import__("json").loads(Path(cfg, ".credentials.json").read_text())
-                raw = (cred.get("claudeAiOauth") or {}).get("expiresAt")
-            except Exception:
+                cred = json.loads(
+                    Path(cfg, ".credentials.json").read_text(encoding="utf-8")
+                )
+            except (OSError, TypeError, ValueError):
                 return None
-        try:
-            at = float(raw) / 1000.0 if isinstance(raw, (int, float)) and raw > 1e12 else float(raw)  # type: ignore[arg-type]
-        except Exception:
+            oauth = cred.get("claudeAiOauth") if isinstance(cred, dict) else None
+            if isinstance(oauth, dict):
+                raw = oauth.get("expiresAt")
+        if raw is None or isinstance(raw, bool):
             return None
+        try:
+            at = float(raw)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return None
+        # Claude Code writes milliseconds; accept plain seconds too.
+        if at > 1e12:
+            at /= 1000.0
         if not (0 < at < 4102444800):
             return None
         return at
