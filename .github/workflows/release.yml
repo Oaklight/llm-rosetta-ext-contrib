@@ -1,7 +1,8 @@
 name: Release
 # Publishes every extension's wheel and index.json as one GitHub release.
 # `llm-rosetta ext install <id>` and `ext update` read the latest release's
-# index.json, so run this after a change to an extension is merged.
+# index.json, so run this after the `chore: bump ...` commit for changed
+# extensions is merged to main. This workflow does not bump versions.
 on:
   workflow_dispatch:
     inputs:
