@@ -11,6 +11,13 @@ requires:
 provides:
   shims: ["claude--messages"]
   transports: ["claude_cli"]
+  commands:
+    init:
+      en: "Add the Claude provider to the gateway config"
+    config:
+      en: "Show the Claude part of the gateway config"
+    login:
+      en: "Sign the Claude CLI in through the gateway"
 external:
   - name: claude
     check: ["claude", "--version"]
