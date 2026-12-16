@@ -15,7 +15,7 @@ packages/
     plugin.yaml          kind, version, maturity, requires, provides, external
     README.md
     __init__.py          the folder is the package (imported as llm_rosetta_ext.<id>, a PEP 420 namespace package)
-    provider.yaml        shim tree (a lone lane at llm/provider.yaml; llm/<format>/provider.yaml with more)
+    provider.yaml        vendor manifest; a model type's lone lane sits at <type>/provider.yaml (e.g. llm/provider.yaml), and moves to <type>/<format>/provider.yaml when that model type has more than one lane
     auth.py quota.py     sidecars (optional)
     transport/           a lane's code (optional)
     tests/

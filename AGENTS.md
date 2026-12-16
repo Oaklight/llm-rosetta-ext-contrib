@@ -44,7 +44,7 @@ Then:
 
 - Each extension is versioned independently; there is no repository-wide version.
 - The version lives in `plugin.yaml` and `pyproject.toml`, which must agree (`llm-rosetta ext check` enforces it). An `__init__.py` that exposes `__version__` must use the same version.
-- Do not bump the version in a feature or fix pull request. Versions are bumped only at release time, in one `chore: bump ...` commit, and only for the extensions whose folders changed since the previous release tag.
+- Do not bump the version in a feature or fix pull request. Versions are bumped only at release time: the maintainer pushes one `chore: bump ...` commit to `main` before dispatching the *Release* workflow, bumping only the extensions whose folders changed since the previous release tag. The workflow does not bump versions. Earlier releases bumped the version inside the feature commit; follow this procedure from now on.
 - The *Release* workflow (manual, tag `rYYYY.MM.DD[-N]`) rebuilds every wheel from a clean copy and merges the previous release's `index.json` (older versions stay installable); a version rebuilt in this run replaces its earlier entry.
 - Maturity is per extension and independent of the version: `experimental` → `beta` (tests plus one dated live verification) → `stable`.
 
