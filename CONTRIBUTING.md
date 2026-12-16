@@ -3,7 +3,7 @@
 1. Run `llm-rosetta ext new <id> --dest packages` (see `AGENTS.md`, *Creating an extension*), then edit `plugin.yaml`.
 2. Keep it self-contained (see `AGENTS.md`). Add tests under `tests/`.
 3. `python scripts/check_layout.py`, `llm-rosetta ext check packages/<id>`, then run your package's tests against current llm-rosetta core.
-4. Open a pull request that touches only your folder.
+4. Open a pull request that touches only your folder (plus the regenerated README extension table for a new extension).
 
 Maturity ladder: `experimental` (new) → `beta` (tests and one live verification) → `stable` (candidate for core).
 Releases: a maintainer runs the *Release* workflow with a tag. It rebuilds every wheel from a clean copy, merges the previous `index.json` (so older versions stay installable) and uploads the wheels and the new `index.json` as one GitHub release. Do not bump `version` in a pull request. Versions are bumped only at release time, in one `chore: bump ...` commit, and only for the extensions that changed (see `AGENTS.md`, *Versioning and releases*). `plugin.yaml` and `pyproject.toml` must agree.
