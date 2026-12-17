@@ -1,0 +1,10 @@
+# Drex — the System One decision API.
+name: drex--systemone
+group_label: Drex
+model_type: decisions
+format: systemone
+logo: https://cdn.jsdelivr.net/gh/Oaklight/llm-rosetta-ext-contrib@main/packages/drex/assets/drex.svg
+
+connection:
+  base_url: https://console.nace.ai/v1
+  default_path: /v1/systemone
