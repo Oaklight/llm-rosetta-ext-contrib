@@ -1,0 +1,15 @@
+# One manifest per extension folder; the schema is contracts/extension_manifest.schema.json.
+id: drex
+name: "Drex"
+version: 0.1.0
+maturity: beta
+tags: ["tier:paid", "cap:decision"]
+homepage: https://www.nace.ai
+requires:
+  surface: 1
+  ir: 1
+provides:
+  shims: [drex--systemone]
+summary:
+  en: "Drex by Nace.ai: decision models on the System One API."
+  zh: "Nace.ai 旗下 Drex：基于 System One 的决策模型。"

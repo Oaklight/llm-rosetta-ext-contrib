@@ -1,0 +1,11 @@
+# Drex by Nace.ai — the decision models API.
+#
+# Decision traffic goes to ``https://console.nace.ai/v1/systemone`` with the
+# bearer key NACE_API_KEY (prefix ``nace_sk_``). Every leaf inherits the
+# mark served from this repository's ``assets/`` directory.
+group_label: Drex
+logo: https://cdn.jsdelivr.net/gh/Oaklight/llm-rosetta-ext-contrib@main/packages/drex/assets/drex.svg
+
+connection:
+  base_url: https://console.nace.ai/v1
+  api_key_env: NACE_API_KEY
