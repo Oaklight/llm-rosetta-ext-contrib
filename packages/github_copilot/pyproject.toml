@@ -31,6 +31,7 @@ packages = ["llm_rosetta_ext.github_copilot"]
     "plugin.yaml",
     "provider.yaml",
     "RESEARCH.md",
+    "EVALUATION.md",
 ]
 
 [tool.pytest.ini_options]

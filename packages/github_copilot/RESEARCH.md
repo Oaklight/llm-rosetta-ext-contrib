@@ -128,7 +128,7 @@ Findings and limits of this evidence:
 - `Authorization: Bearer <copilot token>` plus the provider manifest's static editor fingerprint headers, `x-request-id`, and the token exchange's second role for usage.
 - Standard OpenAI Chat Completions JSON; SSE uses `text/event-stream` with `data: {...}` chunks ending `data: [DONE]`.
 - `tools` and forced `tool_choice` worked in the live tool smoke. The vendor returned `finish_reason: "stop"` while `tool_calls` was present; downstream code should inspect `tool_calls` rather than rely on that finish reason.
-- Not implemented: per-request `X-Initiator` and `Copilot-Vision-Request` headers; vision was not probed.
+- Not implemented: per-request `X-Initiator` and `Copilot-Vision-Request` headers. One simple native-chat vision probe (16x16 red PNG, `gpt-4.1`) succeeded without the vision header (`Red`); broader vision behavior is unverified (see section 3.5).
 
 ### 3.2 Embeddings (implemented lane `github_copilot--embedding`)
 
@@ -192,22 +192,33 @@ Source findings: `github/copilot.vim`'s `copilot-language-server` 1.408.0 and th
 What the opt-in prototype does (and does not do):
 
 - The lane is separate from `github_copilot--chat_completions`, has its own host/path and `OpenAI-Intent: copilot-ghost` header, requires upstream streaming (`stream_required: true`), and never falls back automatically. Its model-list filter offers only `capabilities.type == "completion"` entries (`gpt-41-copilot`).
-- Request transform: `messages` are flattened into one `prompt` with deterministic plain-text markers (`<|system|>`, `<|user|>`, `<|assistant|>`, `<|tool ...|>`), prior tool calls become plain text, and a trailing `<|assistant|>` cue is appended. `suffix` is always `""` because Chat Completions has no cursor/suffix. The request `model` is dropped; the engine is fixed by the path. Chat-only keys (`tools`, `tool_choice`, `functions`, `function_call`, `response_format`, ...) are stripped; field names are logged, content is not.
+- Request transform: `messages` are flattened into one `prompt` with deterministic plain-text markers (`<|system|>`, `<|user|>`, `<|assistant|>`, `<|tool ...|>`), prior tool calls become plain text, and a trailing `<|assistant|>` cue is appended. `suffix` is always `""` because Chat Completions has no cursor/suffix. The request `model` is dropped; the engine is fixed by the path. Function `tools` definitions are rendered as prompt-level JSON instructions (no native tool-call channel, `tool_choice` not enforced); `validate_prompt_tool_call` is a caller-side JSON-schema-subset validator only. Other chat-only keys (`tool_choice`, `functions`, `function_call`, `response_format`, ...) are stripped; field names are logged, content is not. Images become an explicit `[image omitted: FIM prototype is text-only]` marker plus a warning; there is no silent fallback.
 - Response transform: legacy `choices[].text` chunks become Chat Completions chunks with `delta.content` and passed-through `finish_reason`; the response model is the fixed engine id (`gpt-41-copilot`), because FIM echoes none. Text and finish reason are the only native information translated. No `tool_calls`, usage counts, refusal, or role channel exists; core's non-stream fold for Messages yields zero placeholder usage, not measured tokens.
 - Live lane smoke (2026-12-19, one genuine code-completion prompt): HTTP 200 `text/event-stream`, 4 raw chunks with key set only `choices`, transformed Chat Completions stream text `a - b`, finish `stop`, model `gpt-41-copilot`, no usage/tool calls; Messages fold returned `a - b`, `stop_reason: end_turn`.
-- Honest loss boundary: role isolation, system-message priority, tool execution, images, exact model echo and usage accounting are lost. The suffix is empty; flattening can confuse models that rely on role separation; output quality for chat-style prompts was not evaluated beyond this smoke.
+- Honest loss boundary: role isolation, system-message priority, native tool execution, images, exact model echo and usage accounting are lost. The suffix is empty; flattening can confuse models that rely on role separation. A bounded multi-turn/tool/image evaluation was run on 2026-12-19; see section 3.5 and EVALUATION.md.
 
 Boundary and recommendation:
 
 - This is **not** a generic chat transport. GitHub's inline-completion endpoint is intended for editor code completion; using it to disguise generic chat, evade model restrictions, or substitute for chat quotas is prohibited by this project's stated scope and may violate GitHub's terms/entitlements. Do not add automatic fallback from the native chat lane.
 - Keep it opt-in and explicitly labelled lossy; the native `github_copilot--chat_completions` lane remains the default for chat. For real FIM use, a separate explicit completion format (prefix/suffix) would be more honest than a Chat Completions shim; this prototype exists only for controlled experiments and is not recommended for production chat. No bulk testing or quota-bypass behavior was implemented.
 
+### 3.5 Bounded FIM chat-shim evaluation versus native chat (2026-12-19)
+
+A controlled matrix compared `github_copilot--fim_chat_completions` with native `gpt-4.1` (`gpt-4.1-2025-04-14`) on the same prompts; full prompts, outputs, metrics and call accounting are in EVALUATION.md.
+
+- Multi-turn/follow-up/JSON/streaming: FIM preserved four turns (fact turn, codename `Bluebird`, release `4.2`, streamed JSON `{"codename":"Bluebird","release":"4.2"}` with leading newline/pretty spacing); native returned the same facts with compact JSON. Both JSON outputs parsed; FIM emitted no usage/model in raw chunks.
+- System adherence: both started with `ACK:`. FIM had 9 words including prefix (8 after) versus native 8 including prefix, so FIM exceeded the <=8-word cap by one if the prefix counts.
+- Stop behavior: both stopped at `stop: ["STOP"]` with `red green blue `, finish `stop`.
+- Prompt-level tools (not native): FIM emitted strict JSON `{"tool_call":{"name":"get_weather","arguments":{"city":"Paris","unit":"c"}}}`, native omitted optional `unit`; both validated against schema; both answered `The current temperature in Paris is 18°C.` after a plain-text tool result and returned plain text (`Hello` / `Hello!`) on the no-tool negative. No native `tool_calls` exist; `tool_choice` is not enforced; runtime does not auto-parse/execute. Caller-side validator negative tests cover malformed JSON, unknown tool, missing required, wrong type, enum/length/additional-property, array constraints, wrong arguments and multiple/malformed calls.
+- Images/vision: FIM metadata (`gpt-41-copilot`) is streaming-only and request schema has no image/messages field; images become the explicit marker plus warning, no silent fallback. Native `gpt-4.1` answered `Red` for a 16x16 red PNG data URL with the current shim headers (HTTP 200, model `gpt-4.1-2025-04-14`); one synthetic image only.
+- Quota: `chat` 200/200 unchanged; `completions` 1998→1988 for 10 FIM calls; `premium_interactions` 0/0. FIM calls clearly consumed completions; this is not free/unlimited use.
+
 ## 4. Extension integration and recommendations
 
 Implemented in this package on 2026-12-19:
 
 - `github_copilot--chat_completions` in `llm/chat_completions/provider.yaml` (existing behavior, now beside the second llm lane).
-- `github_copilot--fim_chat_completions` in `llm/fim_chat_completions/`: separate experimental lossy opt-in FIM prototype; fixed engine `gpt-41-copilot`, empty suffix, flattened messages, text-only stream, no native tool_calls/usage/role isolation; model list offers only `completion` entries; never default and no fallback.
+- `github_copilot--fim_chat_completions` in `llm/fim_chat_completions/`: separate experimental lossy opt-in FIM prototype; fixed engine `gpt-41-copilot`, empty suffix, flattened messages, text-only stream, no native tool_calls/usage/role isolation; prompt-level tool schema serialization plus caller-side validator; explicit image omission marker/log and no silent fallback; model list offers only `completion` entries; never default and no fallback.
 - `github_copilot--embedding` at `/embeddings`, using core's `openai` embeddings format; `model_list_transform` keeps only entries whose `capabilities.type` is `embeddings`.
 - `github_copilot--systemone` at `/v1/systemone`, using core's `systemone` decisions format; `model_list_transform` keeps entries whose `supported_endpoints` includes `/v1/systemone`.
 - `github_copilot--openai_decisions` at `/v1/decisions`, using core's `openai_decisions` decisions format; `model_list_transform` keeps entries whose `supported_endpoints` includes `/v1/decisions`.

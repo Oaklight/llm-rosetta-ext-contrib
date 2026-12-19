@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 
+import pytest
 from llm_rosetta.api import get_model_list_transform, get_shim
 from llm_rosetta.contracts.quota import resolve_probe
 from llm_rosetta.pipeline import ConversionPipeline
@@ -19,6 +20,8 @@ from llm_rosetta_ext.github_copilot.llm.fim_chat_completions.transforms import (
     fim_to_chat_chunk,
     model_list_transform,
     serialize_messages,
+    serialize_tool_prompt,
+    validate_prompt_tool_call,
 )
 
 CHAT = "github_copilot--chat_completions"
@@ -138,6 +141,24 @@ class TestTheMessageSerialization:
         )
         assert serialize_messages(messages) == serialize_messages(messages)
 
+    def test_image_omission_is_explicit_and_logged_without_content(self, caplog):
+        url = "data:image/png;base64,AAAA_SECRET_PIXELS"
+        with caplog.at_level(logging.WARNING):
+            prompt = serialize_messages(
+                [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "Describe this."},
+                            {"type": "image_url", "image_url": {"url": url}},
+                        ],
+                    }
+                ]
+            )
+        assert "[image omitted: FIM prototype is text-only]" in prompt
+        assert "omitted" in caplog.text.lower()
+        assert "AAAA_SECRET_PIXELS" not in caplog.text
+
 
 class TestTheRequestRewrite:
     def test_maps_parameters_to_fim_and_keeps_suffix_empty(self):
@@ -190,6 +211,30 @@ class TestTheRequestRewrite:
         assert "response_format" not in fim
         assert "secret_tool" not in caplog.text
         assert "tools" in caplog.text and "tool_choice" in caplog.text
+
+    def test_tools_become_prompt_level_json_instructions_not_native_tools(self, caplog):
+        tool = {
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "description": "Get weather",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}},
+                    "required": ["city"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+        with caplog.at_level(logging.WARNING):
+            fim = chat_to_fim(_fim_request(tools=[tool], tool_choice="auto"))
+        assert "tools" not in fim
+        assert "get_weather" in fim["prompt"]
+        assert "tool_call" in fim["prompt"]
+        assert "prompt-level text emulation, not a native tool call" in fim["prompt"]
+        assert "no native tool_calls" in caplog.text
+        assert "tool_choice is not enforced" in caplog.text
+        assert "get_weather" not in caplog.text
 
     def test_is_idempotent_for_a_fim_shaped_body(self):
         body = {"prompt": "p", "suffix": "", "stream": True}
@@ -337,3 +382,129 @@ class TestTheResponseRewrite:
         assert folded["choices"][0]["message"]["content"] == "a - b"
         assert folded["choices"][0]["finish_reason"] == "stop"
         assert "usage" not in folded
+
+
+_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "Get weather",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "city": {"type": "string", "minLength": 1},
+                "unit": {"type": "string", "enum": ["c", "f"]},
+                "days": {"type": "integer"},
+                "tags": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                },
+            },
+            "required": ["city"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+
+class TestPromptToolEmulationValidator:
+    def test_valid_strict_json_and_fenced_json(self):
+        result = validate_prompt_tool_call(
+            '{"tool_call":{"name":"get_weather","arguments":{"city":"Paris","unit":"c"}}}',
+            [_TOOL],
+        )
+        assert result["valid"] is True
+        assert result["strict_json"] is True
+        assert result["name"] == "get_weather"
+        assert result["arguments"] == {"city": "Paris", "unit": "c"}
+
+        fenced = validate_prompt_tool_call(
+            '```json\n{"tool_call":{"name":"get_weather","arguments":{"city":"Paris"}}}\n```',
+            [_TOOL],
+        )
+        assert fenced["valid"] is True
+        assert fenced["strict_json"] is False
+        assert fenced["extracted_fence"] is True
+
+    def test_prompt_rendering_includes_schema_and_explicit_non_native_language(self):
+        rendered = serialize_tool_prompt([_TOOL])
+        assert "get_weather" in rendered
+        assert "minLength" in rendered
+        assert "not a native tool call" in rendered
+        assert serialize_tool_prompt([]) == ""
+
+    @pytest.mark.parametrize(
+        ("text", "needle"),
+        [
+            ("Hello there", "invalid JSON"),
+            ("", "empty text"),
+            ("[]", "top-level"),
+            ("```json\nnot json\n```", "invalid JSON"),
+            (
+                '{"tool_call":{"name":"get_weather","arguments":{"city":"Paris"}},"extra":1}',
+                "top-level",
+            ),
+            ('{"tool_call":{"name":"unknown","arguments":{}}}', "unknown tool"),
+            (
+                '{"tool_call":{"name":"get_weather","arguments":{}}}',
+                "missing required property",
+            ),
+            (
+                '{"tool_call":{"name":"get_weather","arguments":{"city":3}}}',
+                "expected string",
+            ),
+            (
+                '{"tool_call":{"name":"get_weather","arguments":{"city":""}}}',
+                "expected length >= 1",
+            ),
+            (
+                '{"tool_call":{"name":"get_weather","arguments":{"city":"Paris","unit":"k"}}}',
+                "not in enum",
+            ),
+            (
+                '{"tool_call":{"name":"get_weather","arguments":{"city":"Paris","country":"FR"}}}',
+                "unexpected properties",
+            ),
+            (
+                '{"tool_call":{"name":"get_weather","arguments":{"city":"Paris","days":true}}}',
+                "expected integer",
+            ),
+            (
+                '{"tool_call":{"name":"get_weather","arguments":{"city":"Paris","days":1.5}}}',
+                "expected integer",
+            ),
+            (
+                '{"tool_call":{"name":"get_weather","arguments":{"city":"Paris","tags":[]}}}',
+                "expected at least 1 items",
+            ),
+            (
+                '{"tool_call":{"name":"get_weather","arguments":{"city":"Paris","tags":[1]}}}',
+                "expected string",
+            ),
+            (
+                '{"tool_call":{"name":"get_weather","arguments":[]}}',
+                "arguments must be an object",
+            ),
+            (
+                '{"tool_call":{"name":"get_weather","arguments":{"city":"Paris"},"id":"x"}}',
+                "exactly name and arguments",
+            ),
+            (
+                '{"tool_calls":[{"name":"get_weather","arguments":{"city":"Paris"}}]}',
+                "top-level",
+            ),
+        ],
+    )
+    def test_rejects_malformed_or_invalid_calls(self, text, needle):
+        result = validate_prompt_tool_call(text, [_TOOL])
+        assert result["valid"] is False
+        assert needle in result["reason"]
+
+    def test_rejects_when_no_function_tools_exist(self):
+        result = validate_prompt_tool_call(
+            '{"tool_call":{"name":"get_weather","arguments":{"city":"Paris"}}}',
+            [{"type": "custom", "name": "get_weather"}],
+        )
+        assert result["valid"] is False
+        assert "no function tools" in result["reason"]
