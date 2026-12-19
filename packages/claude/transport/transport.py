@@ -1248,6 +1248,11 @@ class _CliStream(UpstreamStream):
         #: answer takes its content from here when the two disagree.
         self._streamed: dict[int, dict[str, Any]] = {}
         self._streamed_json: dict[int, str] = {}
+        #: The upstream turn's own header and closing delta, kept so a
+        #: CLI-generated synthetic stub never replaces a real response.
+        self._stream_message: dict[str, Any] | None = None
+        self._stream_delta: dict[str, Any] | None = None
+        self._stream_usage: dict[str, Any] = {}
 
     # -- UpstreamStream -----------------------------------------------------
 
@@ -1294,6 +1299,60 @@ class _CliStream(UpstreamStream):
     def streamed_content(self) -> list[dict[str, Any]]:
         """The content blocks assembled from the turn's stream events."""
         return [self._streamed[index] for index in sorted(self._streamed)]
+
+    def folded_turn(
+        self,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """The assistant message and result to fold into a non-streaming reply.
+
+        The CLI replaces a turn whose model answer is only a thinking block
+        (no text or tool call, e.g. a thinking budget that hit ``max_tokens``)
+        with a synthetic ``<synthetic>`` assistant message carrying a random
+        UUID.  The raw stream events still hold the real message id, model,
+        content and stop reason, so the fold uses those instead of the stub.
+        A turn with no streamed content keeps the CLI's own message.
+
+        Returns:
+            The assistant message and result to build the response from.
+        """
+        assistant = self._assistant
+        result = self._result
+        if not _is_synthetic_assistant(assistant) or self._stream_message is None:
+            return assistant, result
+        streamed = self.streamed_content
+        if not streamed:
+            return assistant, result
+        message = {
+            key: value
+            for key, value in self._stream_message.items()
+            if key not in ("content", "stop_reason")
+        }
+        message["role"] = "assistant"
+        message["content"] = streamed
+        stop_reason = None
+        stop_sequence = None
+        stop_details: dict[str, Any] | None = None
+        if isinstance(self._stream_delta, dict):
+            stop_reason = self._stream_delta.get("stop_reason")
+            stop_sequence = self._stream_delta.get("stop_sequence")
+            if isinstance(self._stream_delta.get("stop_details"), dict):
+                stop_details = self._stream_delta["stop_details"]
+        message["stop_reason"] = stop_reason or self._stream_message.get("stop_reason")
+        if stop_sequence is not None:
+            message["stop_sequence"] = stop_sequence
+        message["usage"] = dict(self._stream_usage or message.get("usage") or {})
+        if stop_details is not None:
+            message["stop_details"] = stop_details
+        if result is not None:
+            result = dict(result)
+            if message.get("stop_reason"):
+                result["stop_reason"] = message["stop_reason"]
+            if stop_details is not None:
+                result["stop_details"] = stop_details
+            else:
+                # A synthetic result describes the stub, not the model turn.
+                result.pop("stop_details", None)
+        return message, result
 
     @property
     def relay(self) -> Relay | None:
@@ -1507,6 +1566,30 @@ class _CliStream(UpstreamStream):
         non-streaming answer carry the reasoning the streaming client saw.
         """
         kind = payload.get("type")
+        if kind == "message_start":
+            message = payload.get("message")
+            if isinstance(message, dict):
+                self._stream_message = dict(message)
+                usage = message.get("usage")
+                if isinstance(usage, dict):
+                    self._stream_usage.update(
+                        {
+                            key: value
+                            for key, value in usage.items()
+                            if value is not None
+                        }
+                    )
+            return
+        if kind == "message_delta":
+            delta = payload.get("delta")
+            if isinstance(delta, dict):
+                self._stream_delta = dict(delta)
+            usage = payload.get("usage")
+            if isinstance(usage, dict):
+                self._stream_usage.update(
+                    {key: value for key, value in usage.items() if value is not None}
+                )
+            return
         index = payload.get("index")
         if kind == "content_block_start" and isinstance(index, int):
             block = payload.get("content_block")
@@ -2305,9 +2388,14 @@ class ClaudeCliTransport(UpstreamTransport):
         try:
             async for _event in stream:
                 pass
-            return stream.assistant, stream.result
+            return stream.folded_turn()
         finally:
             await stream.close()
+
+
+def _is_synthetic_assistant(message: dict[str, Any] | None) -> bool:
+    """Whether the CLI built *message* itself instead of returning the model's."""
+    return isinstance(message, dict) and message.get("model") == "<synthetic>"
 
 
 def _with_streamed_thinking(

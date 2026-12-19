@@ -341,6 +341,41 @@ FAKE_CLI = textwrap.dedent(
         send({"type": "stream_event", "event": {"type": "message_stop"}})
         send({"type": "assistant", "message": ASSISTANT})
         send(RESULT)
+    elif MODE == "synthetic-thinking":
+        # A thinking-only response makes CLI 2.1.299 replace its whole
+        # assistant event with a <synthetic> stub; the raw stream events
+        # still carry the real message id, model, content and stop reason.
+        send({"type": "stream_event", "event": {
+            "type": "message_start",
+            "message": {"id": "msg_real", "type": "message",
+                        "role": "assistant", "model": "claude-test",
+                        "content": [], "stop_reason": None,
+                        "usage": {"input_tokens": 11, "output_tokens": 0}}}})
+        send({"type": "stream_event", "event": {
+            "type": "content_block_start", "index": 0,
+            "content_block": {"type": "thinking", "thinking": "",
+                              "signature": ""}}})
+        send({"type": "stream_event", "event": {
+            "type": "content_block_delta", "index": 0,
+            "delta": {"type": "signature_delta", "signature": "sig-real"}}})
+        send({"type": "stream_event", "event": {
+            "type": "content_block_stop", "index": 0}})
+        send({"type": "stream_event", "event": {
+            "type": "message_delta",
+            "delta": {"stop_reason": "max_tokens", "stop_sequence": None},
+            "usage": {"output_tokens": 5}}})
+        send({"type": "stream_event", "event": {"type": "message_stop"}})
+        send({"type": "assistant", "message": {
+            "id": "00000000-0000-0000-0000-000000000000",
+            "type": "message", "role": "assistant", "model": "<synthetic>",
+            "content": [{"type": "thinking", "thinking": "",
+                         "signature": "sig-real"}],
+            "stop_reason": "stop_sequence", "stop_sequence": None,
+            "usage": {"input_tokens": 0, "output_tokens": 0},
+        }})
+        send({"type": "result", "subtype": "success", "is_error": False,
+              "num_turns": 1, "stop_reason": "stop_sequence",
+              "usage": {"input_tokens": 11, "output_tokens": 5}})
     elif MODE == "whole":
         send({"type": "assistant", "message": ASSISTANT})
         send(RESULT)
@@ -1826,6 +1861,36 @@ class TestTurn:
         assert content[0]["thinking"] == "Think first."
         assert content[0]["signature"] == "sig-1"
         assert content[1]["text"] == "Hello"
+
+    async def test_non_streaming_uses_the_stream_over_a_synthetic_stub(
+        self, monkeypatch, tmp_path
+    ):
+        """A CLI-built ``<synthetic>`` stub must not replace the model answer.
+
+        A thinking-only turn (for example a small ``max_tokens`` spent on
+        thinking) makes the CLI emit a synthetic assistant event with a random
+        UUID, the ``<synthetic>`` model and ``stop_sequence``.  The raw stream
+        events still carry the upstream message's id, model, content and stop
+        reason, so the non-streaming fold uses them.
+        """
+        monkeypatch.setenv("FAKE_CLI_MODE", "synthetic-thinking")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+
+        response = await transport.send(_provider(_write_cli(tmp_path)), "", _turn())
+        await transport.close()
+
+        assert response.status_code == 200
+        body = response.body
+        assert body is not None
+        assert body["id"] == "msg_real"
+        assert body["model"] == "claude-test"
+        assert body["stop_reason"] == "max_tokens"
+        assert body["content"] == [
+            {"type": "thinking", "thinking": "", "signature": "sig-real"}
+        ]
+        assert body["usage"]["input_tokens"] == 11
+        assert body["usage"]["output_tokens"] == 5
 
     async def test_the_stream_reports_the_lane_accounting(self, monkeypatch, tmp_path):
         monkeypatch.setenv("FAKE_CLI_MODE", "stream")
