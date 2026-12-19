@@ -1,95 +1,87 @@
 """Lossy Chat Completions -> FIM prototype transforms for GitHub Copilot.
 
-This leaf is an explicit, experimental prototype.  It maps a canonical Chat
-Completions request body to the FIM proxy body and maps the FIM legacy
-completion chunks back to Chat Completions chunks so core's existing
-streaming pipeline can carry the text.
+The leaf is an explicit, experimental opt-in lane.  It maps Chat Completions
+requests to the FIM proxy body and provides a simple raw-chunk fallback for
+pipelines without the stateful ``fim_bridge`` transport.  Real tool-call
+protocol adaptation and per-request buffering live in
+``llm_rosetta_ext.github_copilot.transport``.
 
-Honest loss boundaries (also documented in README.md / RESEARCH.md):
+Honest boundaries:
 
-* ``messages`` are flattened into one ``prompt`` using plain-text role markers;
-  the native role channel is gone (role isolation is not preserved).
-* ``suffix`` is always the empty string: a chat request has no cursor/suffix.
-* ``tools``, ``tool_choice``, ``functions``, ``function_call`` and
-  ``response_format`` have no FIM equivalent.  Tool definitions may be rendered
-  as explicit prompt-level JSON instructions (``serialize_tool_prompt``) with
-  a pure validator helper (``validate_prompt_tool_call``), but the upstream
-  has no native tool-calling channel: the response never carries native
-  ``tool_calls`` and always finishes as plain text (``stop``/``length``).
-* The upstream engine is fixed by the path (``gpt-41-copilot``); the request
-  ``model`` is not forwarded and the response model is the engine id.
-* The FIM response carries no usage; no token counts are invented.
-* Image parts have no FIM wire representation: they become an explicit prompt
-  placeholder and are logged; there is no silent fallback to another lane.
-* Only streaming upstream is used (``connection.stream_required`` and
-  ``stream: true``); text is the only content delta translated.
+* ``messages`` are flattened into one ``prompt`` using an unpredictable
+  per-request role delimiter (``<|rosetta:<nonce>:role|>``); role-like markers
+  inside content are escaped so a message cannot forge a turn boundary.
+* ``suffix`` is always empty (a chat request has no cursor/suffix).
+* Function tools are rendered as prompt-level JSON instructions; the lane has
+  no native tool-calling channel.  A transport-side adapter can turn strictly
+  validated prompt JSON into standard Chat Completions ``tool_calls``, but that
+  remains emulation and never claims native model support.
+* Images have no FIM wire field: they become an explicit visible placeholder
+  and a warning (no silent fallback).
+* The engine is fixed by the lane path (``gpt-41-copilot``); the response has
+  no model/usage fields from FIM, and no token counts are invented.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
+import secrets
 from typing import Any
 
 from llm_rosetta.contracts.transform import NamedTransform
 
 logger = logging.getLogger(__name__)
 
-#: Engine id embedded in this lane's upstream path and used as the response
-#: model (the FIM wire does not echo a model).
 FIM_ENGINE_MODEL = "gpt-41-copilot"
-
-#: Client-side default from the official language server for FIM requests.
 FIM_DEFAULT_MAX_TOKENS = 500
+META_KEY = "_rosetta_fim"
 
-#: FIM accepts only these request body keys.
-_FIM_KEYS = frozenset(
-    {
-        "prompt",
-        "suffix",
-        "max_tokens",
-        "temperature",
-        "top_p",
-        "n",
-        "stop",
-        "stream",
-        "extra",
-    }
-)
+_ROLE_LIKE_RE = re.compile(r"<\|[^|\n]{1,120}\|>")
+_SAFE_ROLE_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
-#: Chat fields with no FIM equivalent; their presence is logged as a loss.
-_UNSUPPORTED_CHAT_FIELDS = (
-    "tools",
-    "tool_choice",
-    "functions",
-    "function_call",
-    "response_format",
-    "stream_options",
-    "logprobs",
-    "top_logprobs",
-    "presence_penalty",
-    "frequency_penalty",
-    "logit_bias",
-    "seed",
-    "user",
-)
+
+def role_marker(nonce: str, role: str) -> str:
+    """Return the per-request role delimiter."""
+    return f"<|rosetta:{nonce}:{role}|>"
+
+
+def _escape_match(match: re.Match[str]) -> str:
+    raw = match.group(0)
+    # Escape only the delimiter edges; preserve the visible inner text.
+    return raw.replace("<|", "&lt;|", 1)[:-2] + "|&gt;"
+
+
+def escape_role_markers(text: str) -> str:
+    """Escape role-like delimiters in untrusted content while keeping the text."""
+    text = _ROLE_LIKE_RE.sub(_escape_match, text)
+    return text.replace("<|rosetta:", "&lt;|rosetta:")
+
+
+def sanitize_role_markers(text: str, nonce: str | None = None) -> str:
+    """Neutralize forged delimiters in model output without dropping content."""
+    text = escape_role_markers(text)
+    if nonce:
+        text = text.replace(f"<|rosetta:{nonce}:", f"&lt;|rosetta:{nonce}:")
+    return text
 
 
 def _content_text(content: Any) -> str:
-    """Render one message content value as plain text without losing structure silently."""
+    """Render one message content value as plain text, escaping role markers."""
     if content is None:
         return ""
     if isinstance(content, str):
-        return content
+        return escape_role_markers(content)
     if isinstance(content, list):
         parts: list[str] = []
         for part in content:
             if isinstance(part, str):
-                parts.append(part)
+                parts.append(escape_role_markers(part))
             elif not isinstance(part, dict):
-                parts.append(str(part))
+                parts.append(escape_role_markers(str(part)))
             elif part.get("type") in ("text", "input_text"):
-                parts.append(str(part.get("text", "")))
+                parts.append(escape_role_markers(str(part.get("text", ""))))
             elif part.get("type") in ("image", "image_url", "input_image"):
                 logger.warning(
                     "github_copilot FIM prototype: image content omitted on the "
@@ -98,52 +90,57 @@ def _content_text(content: Any) -> str:
                 parts.append("[image omitted: FIM prototype is text-only]")
             else:
                 parts.append(
-                    json.dumps(part, ensure_ascii=False, sort_keys=True, default=str)
+                    escape_role_markers(
+                        json.dumps(part, ensure_ascii=False, sort_keys=True, default=str)
+                    )
                 )
         return "\n".join(parts)
-    return json.dumps(content, ensure_ascii=False, sort_keys=True, default=str)
+    return escape_role_markers(
+        json.dumps(content, ensure_ascii=False, sort_keys=True, default=str)
+    )
 
 
 def _render_tool_calls(tool_calls: Any) -> str:
-    """Render prior assistant tool calls as plain text (they are not native calls)."""
+    """Render prior assistant tool calls as escaped plain text."""
     if not isinstance(tool_calls, list):
         return ""
     rendered: list[str] = []
     for call in tool_calls:
         if not isinstance(call, dict):
-            rendered.append(str(call))
+            rendered.append(escape_role_markers(str(call)))
             continue
         fn = call.get("function") if isinstance(call.get("function"), dict) else {}
         name = fn.get("name") or call.get("name") or "unknown"
         arguments = fn.get("arguments", call.get("arguments", ""))
         ident = call.get("id") or ""
+        if not isinstance(arguments, str):
+            arguments = json.dumps(
+                arguments, ensure_ascii=False, sort_keys=True, default=str
+            )
         rendered.append(
-            f"[tool_call id={ident!r} name={name!r}] "
-            + (
-                arguments
-                if isinstance(arguments, str)
-                else json.dumps(arguments, ensure_ascii=False, sort_keys=True, default=str)
+            escape_role_markers(
+                f"[tool_call id={ident!r} name={name!r}] {arguments}"
             )
         )
     return "\n".join(rendered)
 
 
-def serialize_messages(messages: Any) -> str:
+def serialize_messages(messages: Any, *, nonce: str | None = None) -> str:
     """Flatten Chat Completions messages into a FIM prompt prefix.
 
-    The format is deterministic and deliberately visible: each message is a
-    ``<|role|>`` marker line followed by its text, prior tool calls are plain
-    text, and a final ``<|assistant|>`` cue asks FIM to continue.  This is
-    lossy: the upstream sees one text prefix, not separate role channels.
+    Delimiters include a per-request nonce so ordinary content cannot forge a
+    role marker; any role-like marker in content is escaped visibly.
     """
+    nonce = nonce or secrets.token_hex(8)
     if not isinstance(messages, list):
-        return "<|assistant|>"
+        return role_marker(nonce, "assistant")
     blocks: list[str] = []
     for message in messages:
         if not isinstance(message, dict):
             continue
-        role = str(message.get("role") or "user")
-        header = f"<|{role}|>"
+        raw_role = str(message.get("role") or "user")
+        role = _SAFE_ROLE_RE.sub("_", raw_role).strip("_")[:32] or "user"
+        blocks.append(role_marker(nonce, role))
         if role == "tool":
             extras: list[str] = []
             if message.get("name"):
@@ -151,18 +148,19 @@ def serialize_messages(messages: Any) -> str:
             if message.get("tool_call_id"):
                 extras.append(f"id={message['tool_call_id']!r}")
             if extras:
-                header = f"<|tool {' '.join(extras)}|>"
+                blocks.append(escape_role_markers("[tool " + " ".join(extras) + "]"))
         body = _content_text(message.get("content"))
-        blocks.append(header + ("\n" + body if body else ""))
+        if body:
+            blocks.append(body)
         calls = _render_tool_calls(message.get("tool_calls"))
         if calls:
             blocks.append(calls)
-    blocks.append("<|assistant|>")
+    blocks.append(role_marker(nonce, "assistant"))
     return "\n".join(blocks)
 
 
 def _normalize_tool_specs(tools: Any) -> list[dict[str, Any]]:
-    """Return Chat Completions function tools as flat name/description/schema dicts."""
+    """Return function tools as flat name/description/schema dicts."""
     if not isinstance(tools, list):
         return []
     normalized: list[dict[str, Any]] = []
@@ -186,37 +184,36 @@ def _normalize_tool_specs(tools: Any) -> list[dict[str, Any]]:
         if fn.get("description") is not None:
             spec["description"] = fn["description"]
         parameters = fn.get("parameters")
-        spec["parameters"] = parameters if isinstance(parameters, dict) else {
-            "type": "object",
-            "properties": {},
-        }
+        spec["parameters"] = (
+            parameters
+            if isinstance(parameters, dict)
+            else {"type": "object", "properties": {}}
+        )
         normalized.append(spec)
     return normalized
 
 
-def serialize_tool_prompt(tools: Any) -> str:
-    """Render function tool schemas as explicit prompt-level JSON instructions.
-
-    This is *not* native tool calling: it only asks a text model to emit a
-    single JSON object; the lane cannot return native ``tool_calls`` and does
-    not execute or validate tool calls at runtime.  Use
-    :func:`validate_prompt_tool_call` for caller-side validation.
-    """
+def serialize_tool_prompt(tools: Any, *, requirement: str | None = None) -> str:
+    """Render function tool schemas as explicit prompt-level JSON instructions."""
     specs = _normalize_tool_specs(tools)
     if not specs:
         return ""
-    return (
-        "Available tools (JSON schemas):\n"
-        + json.dumps(specs, ensure_ascii=False, sort_keys=True)
-        + "\nIf a tool is needed, reply ONLY with one JSON object of the form "
-        '{"tool_call":{"name":"<tool name>","arguments":{...}}} and nothing else. '
-        "If no tool is needed, reply with plain text and do not output a tool_call JSON object. "
-        "This is prompt-level text emulation, not a native tool call."
-    )
+    lines = [
+        "Available tools (JSON schemas):",
+        escape_role_markers(json.dumps(specs, ensure_ascii=False, sort_keys=True)),
+        'If tool use is needed, reply ONLY with one JSON object of the form '
+        '{"tool_calls":[{"name":"<tool name>","arguments":{...}}]} '
+        "(one or more entries; a single {\"tool_call\":{\"name\":...,\"arguments\":{...}}} is also accepted). "
+        "If no tool is needed, reply with plain text and do not output a tool_calls object. "
+        "This is prompt-level text emulation, not a native tool call.",
+    ]
+    if requirement:
+        lines.append(escape_role_markers(requirement))
+    return "\n".join(lines)
 
 
-def _inject_before_cue(prompt: str, block: str) -> str:
-    cue = "<|assistant|>"
+def _inject_before_cue(prompt: str, block: str, nonce: str) -> str:
+    cue = role_marker(nonce, "assistant")
     if prompt.endswith(cue):
         return prompt[: -len(cue)] + block + "\n" + cue
     return prompt + "\n" + block
@@ -289,13 +286,8 @@ def _schema_error(value: Any, schema: Any, path: str = "$") -> str | None:
     return None
 
 
-def validate_prompt_tool_call(text: str, tools: Any) -> dict[str, Any]:
-    """Validate a prompt-level JSON tool call against function schemas.
-
-    Accepts either strict JSON or one fenced code block containing JSON.  The
-    return value is a small plain dict so callers can log/drive a manual loop;
-    it never turns prompt text into native ``tool_calls``.
-    """
+def parse_prompt_tool_calls(text: str, tools: Any, *, required_name: str | None = None) -> dict[str, Any]:
+    """Parse strict/fenced prompt-level JSON into one or more validated calls."""
     specs = _normalize_tool_specs(tools)
     by_name = {spec["name"]: spec for spec in specs}
     if not by_name:
@@ -317,69 +309,157 @@ def validate_prompt_tool_call(text: str, tools: Any) -> dict[str, Any]:
     except Exception as exc:
         return {"valid": False, "strict_json": False, "reason": f"invalid JSON: {exc}"}
     strict = not extracted_fence
-    if not isinstance(obj, dict) or set(obj) != {"tool_call"}:
+    if not isinstance(obj, dict):
+        return {"valid": False, "strict_json": strict, "reason": "top-level JSON must be an object"}
+    if set(obj) == {"tool_call"}:
+        raw_calls = [obj["tool_call"]]
+    elif set(obj) == {"tool_calls"}:
+        if not isinstance(obj["tool_calls"], list) or not obj["tool_calls"]:
+            return {"valid": False, "strict_json": strict, "reason": "tool_calls must be a non-empty array"}
+        raw_calls = obj["tool_calls"]
+    else:
         return {
             "valid": False,
             "strict_json": strict,
-            "reason": 'top-level must be {"tool_call": ...}',
+            "reason": 'top-level must be {"tool_call": ...} or {"tool_calls": [...]}',
         }
-    call = obj["tool_call"]
-    if not isinstance(call, dict) or set(call) != {"name", "arguments"}:
-        return {
-            "valid": False,
-            "strict_json": strict,
-            "reason": "tool_call must contain exactly name and arguments",
-        }
-    name = call["name"]
-    if not isinstance(name, str) or name not in by_name:
-        return {
-            "valid": False,
-            "strict_json": strict,
-            "reason": f"unknown tool {name!r}",
-        }
-    arguments = call["arguments"]
-    if not isinstance(arguments, dict):
-        return {
-            "valid": False,
-            "strict_json": strict,
-            "reason": "arguments must be an object",
-        }
-    error = _schema_error(arguments, by_name[name]["parameters"])
-    if error:
-        return {"valid": False, "strict_json": strict, "reason": error}
-    return {
+    if len(raw_calls) > 32:
+        return {"valid": False, "strict_json": strict, "reason": "too many tool calls (max 32)"}
+    calls: list[dict[str, Any]] = []
+    for index, call in enumerate(raw_calls):
+        if not isinstance(call, dict) or set(call) != {"name", "arguments"}:
+            return {
+                "valid": False,
+                "strict_json": strict,
+                "reason": f"call[{index}] must contain exactly name and arguments",
+            }
+        name = call["name"]
+        if not isinstance(name, str) or name not in by_name:
+            return {"valid": False, "strict_json": strict, "reason": f"unknown tool {name!r}"}
+        if required_name is not None and name != required_name:
+            return {
+                "valid": False,
+                "strict_json": strict,
+                "reason": f"tool_choice requires {required_name!r}, got {name!r}",
+                "tool_choice_mismatch": True,
+            }
+        arguments = call["arguments"]
+        if not isinstance(arguments, dict):
+            return {
+                "valid": False,
+                "strict_json": strict,
+                "reason": f"call[{index}] arguments must be an object",
+            }
+        error = _schema_error(arguments, by_name[name]["parameters"])
+        if error:
+            return {"valid": False, "strict_json": strict, "reason": error}
+        calls.append({"name": name, "arguments": arguments})
+    result: dict[str, Any] = {
         "valid": True,
         "strict_json": strict,
         "extracted_fence": extracted_fence,
-        "name": name,
-        "arguments": arguments,
+        "calls": calls,
     }
+    if len(calls) == 1:
+        result["name"] = calls[0]["name"]
+        result["arguments"] = calls[0]["arguments"]
+    return result
+
+
+def validate_prompt_tool_call(text: str, tools: Any) -> dict[str, Any]:
+    """Validate a prompt-level JSON tool call (wrapper over parse_prompt_tool_calls)."""
+    return parse_prompt_tool_calls(text, tools)
 
 
 def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def chat_to_fim(body: dict[str, Any]) -> dict[str, Any]:
+def _combine_stops(raw_stop: Any, nonce: str) -> list[str]:
+    stops: list[str] = []
+    if isinstance(raw_stop, str) and raw_stop:
+        stops.append(raw_stop)
+    elif isinstance(raw_stop, list):
+        stops.extend(item for item in raw_stop if isinstance(item, str) and item)
+    internal = f"<|rosetta:{nonce}:"
+    if internal not in stops:
+        stops.append(internal)
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for item in stops:
+        if item not in seen:
+            seen.add(item)
+            ordered.append(item)
+    return ordered
+
+
+def _tool_choice_meta(raw: Any, tools: list[dict[str, Any]]) -> tuple[dict[str, Any], str | None]:
+    if raw is None:
+        return {"mode": "auto"}, None
+    if isinstance(raw, str):
+        if raw == "none":
+            return {"mode": "none"}, None
+        if raw == "required":
+            return {"mode": "required"}, None
+        return {"mode": "auto"}, None
+    if isinstance(raw, dict) and raw.get("type") == "function":
+        fn = raw.get("function") if isinstance(raw.get("function"), dict) else {}
+        name = fn.get("name")
+        if isinstance(name, str) and name:
+            return {"mode": "function", "name": name}, name
+    return {"mode": "auto"}, None
+
+
+def chat_to_fim(body: dict[str, Any], *, nonce: str | None = None) -> dict[str, Any]:
     """Rewrite a Chat Completions request body into the FIM proxy body."""
     if "prompt" in body and "messages" not in body:
         return body  # already FIM-shaped (idempotent)
+    nonce = nonce or secrets.token_hex(8)
+    normalized_tools = _normalize_tool_specs(body.get("tools"))
+    choice_meta, required_name = _tool_choice_meta(body.get("tool_choice"), normalized_tools)
+    mode = choice_meta["mode"]
+    prompt = serialize_messages(body.get("messages"), nonce=nonce)
 
-    prompt = serialize_messages(body.get("messages"))
-    tool_prompt = serialize_tool_prompt(body.get("tools"))
-    if tool_prompt:
-        prompt = _inject_before_cue(prompt, tool_prompt)
-        logger.warning(
-            "github_copilot FIM prototype: tools rendered as prompt-level JSON "
-            "instructions only; no native tool_calls and tool_choice is not enforced"
-        )
+    if normalized_tools and mode != "none":
+        render_tools = normalized_tools
+        requirement = None
+        if mode == "function" and required_name:
+            selected = [t for t in normalized_tools if t["name"] == required_name]
+            render_tools = selected or normalized_tools
+            requirement = f'You MUST call the tool "{required_name}"; do not reply with plain text or another tool.'
+        elif mode == "required":
+            requirement = "You MUST call at least one tool in this reply; do not reply with plain text."
+        tool_prompt = serialize_tool_prompt(render_tools, requirement=requirement)
+        if tool_prompt:
+            prompt = _inject_before_cue(prompt, tool_prompt, nonce)
+            logger.warning(
+                "github_copilot FIM prototype: tools rendered as prompt-level JSON "
+                "instructions only; no native tool_calls and tool_choice is enforced by the adapter"
+            )
     else:
-        tool_prompt = ""
+        if mode == "function" and required_name:
+            choice_meta = {"mode": "function", "name": required_name}
+        elif mode == "none":
+            choice_meta = {"mode": "none"}
 
     unsupported = [
         key
-        for key in _UNSUPPORTED_CHAT_FIELDS
-        if key in body and not (key == "tools" and tool_prompt)
+        for key in (
+            "tools",
+            "tool_choice",
+            "functions",
+            "function_call",
+            "response_format",
+            "stream_options",
+            "logprobs",
+            "top_logprobs",
+            "presence_penalty",
+            "frequency_penalty",
+            "logit_bias",
+            "seed",
+            "user",
+        )
+        if key in body and key not in {"tools", "tool_choice"}
     ]
     if unsupported:
         logger.warning(
@@ -393,71 +473,52 @@ def chat_to_fim(body: dict[str, Any]) -> dict[str, Any]:
         "suffix": "",
         "stream": True,
     }
-
     max_tokens = body.get("max_completion_tokens")
     if not _is_int(max_tokens) or max_tokens <= 0:
         max_tokens = body.get("max_tokens")
     if not _is_int(max_tokens) or max_tokens <= 0:
         max_tokens = FIM_DEFAULT_MAX_TOKENS
     fim["max_tokens"] = max_tokens
-
     for key in ("temperature", "top_p"):
-        if key in body and isinstance(body[key], (int, float)) and not isinstance(
-            body[key], bool
-        ):
+        if key in body and isinstance(body[key], (int, float)) and not isinstance(body[key], bool):
             fim[key] = body[key]
     n = body.get("n")
     fim["n"] = n if _is_int(n) and n > 0 else 1
-    if "stop" in body and body["stop"] is not None:
-        fim["stop"] = body["stop"]
-
-    dropped = sorted(
-        key
-        for key in body
-        if key
-        not in {
-            "model",
-            "messages",
-            "max_tokens",
-            "max_completion_tokens",
-            "temperature",
-            "top_p",
-            "n",
-            "stop",
-            "stream",
-            *_UNSUPPORTED_CHAT_FIELDS,
-        }
-    )
-    if dropped:
+    if fim["n"] > 1:
         logger.warning(
-            "github_copilot FIM prototype: dropping other request field(s) %s",
-            ", ".join(dropped),
+            "github_copilot FIM prototype: n=%d is passed upstream, but the "
+            "fim_bridge adapter emits only choice index 0",
+            fim["n"],
         )
+    if "stop" in body and body["stop"] is not None:
+        fim["stop"] = _combine_stops(body["stop"], nonce)
+    else:
+        fim["stop"] = [f"<|rosetta:{nonce}:"]
+    fim[META_KEY] = {
+        "engine": FIM_ENGINE_MODEL,
+        "model": body.get("model") if isinstance(body.get("model"), str) and body.get("model") else FIM_ENGINE_MODEL,
+        "nonce": nonce,
+        "tools": normalized_tools,
+        "tool_choice": choice_meta,
+    }
     return fim
 
 
 def fim_to_chat_chunk(chunk: dict[str, Any]) -> dict[str, Any]:
-    """Rewrite one FIM completion chunk into a Chat Completions chunk.
+    """Fallback raw FIM chunk -> Chat Completions text chunk transform.
 
-    Idempotent for chunks that already carry Chat Completions ``delta`` or
-    ``message`` fields.  Text from FIM ``choices[].text`` becomes
-    ``choices[].delta.content``; finish reasons pass through; no model or
-    usage is invented beyond the fixed engine id (which core's stream reader
-    needs to emit a stream-start event).
+    Used when the pipeline is exercised without the stateful transport.  It
+    is idempotent for already-converted Chat Completion chunks.
     """
     if not isinstance(chunk, dict):
         return chunk
     choices = chunk.get("choices")
     if not isinstance(choices, list):
         return chunk
-    if any(
-        isinstance(choice, dict) and ("delta" in choice or "message" in choice)
-        for choice in choices
-    ):
+    if any(isinstance(choice, dict) and ("delta" in choice or "message" in choice) for choice in choices):
         return chunk
     if not any(isinstance(choice, dict) and "text" in choice for choice in choices):
         return chunk
-
     out_choices: list[dict[str, Any]] = []
     for position, choice in enumerate(choices):
         if not isinstance(choice, dict):
@@ -465,7 +526,7 @@ def fim_to_chat_chunk(chunk: dict[str, Any]) -> dict[str, Any]:
         text = choice.get("text")
         delta: dict[str, Any] = {}
         if isinstance(text, str) and text:
-            delta["content"] = text
+            delta["content"] = sanitize_role_markers(text)
         out_choices.append(
             {
                 "index": choice.get("index", position),
@@ -473,14 +534,13 @@ def fim_to_chat_chunk(chunk: dict[str, Any]) -> dict[str, Any]:
                 "finish_reason": choice.get("finish_reason"),
             }
         )
-    result: dict[str, Any] = {
+    return {
         "id": str(chunk.get("id") or "chatcmpl-fim"),
         "object": "chat.completion.chunk",
         "created": chunk.get("created") if _is_int(chunk.get("created")) else 0,
         "model": str(chunk.get("model") or FIM_ENGINE_MODEL),
         "choices": out_choices,
     }
-    return result
 
 
 def model_list_transform(

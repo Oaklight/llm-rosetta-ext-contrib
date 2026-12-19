@@ -18,7 +18,10 @@ github_copilot = "llm_rosetta_ext.github_copilot"
 # The folder is the package: no src/ and no inner directory.
 [tool.setuptools]
 package-dir = { "llm_rosetta_ext.github_copilot" = "." }
-packages = ["llm_rosetta_ext.github_copilot"]
+packages = [
+    "llm_rosetta_ext.github_copilot",
+    "llm_rosetta_ext.github_copilot.transport",
+]
 
 [tool.setuptools.package-data]
 "llm_rosetta_ext.github_copilot" = [

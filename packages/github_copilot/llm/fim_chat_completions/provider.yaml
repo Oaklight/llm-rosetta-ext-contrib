@@ -22,6 +22,9 @@ connection:
   base_url: https://copilot-proxy.githubusercontent.com
   default_path: /v1/engines/gpt-41-copilot/completions
   stream_required: true
+  # Per-request buffered adapter: nonce role delimiters, output sanitation,
+  # prompt-JSON validation and standard Chat Completions tool_calls chunks.
+  transport: fim_bridge
   headers:
     # Override the vendor manifest's conversation-panel intent (header merge).
     openai-intent: copilot-ghost

@@ -121,25 +121,30 @@ class TestTheMessageSerialization:
                     ],
                 },
                 {"role": "tool", "tool_call_id": "call_1", "name": "read", "content": "ok"},
-            ]
+            ],
+            nonce="n1",
         )
         assert prompt == (
-            "<|system|>\nBe brief.\n"
-            "<|user|>\nCode?\n[image omitted: FIM prototype is text-only]\n"
-            "<|assistant|>\nChecking\n"
+            "<|rosetta:n1:system|>\nBe brief.\n"
+            "<|rosetta:n1:user|>\nCode?\n[image omitted: FIM prototype is text-only]\n"
+            "<|rosetta:n1:assistant|>\nChecking\n"
             "[tool_call id='call_1' name='read'] {\"p\":\"a\"}\n"
-            "<|tool name='read' id='call_1'|>\nok\n"
-            "<|assistant|>"
+            "<|rosetta:n1:tool|>\n[tool name='read' id='call_1']\nok\n"
+            "<|rosetta:n1:assistant|>"
         )
 
     def test_plain_conversation_is_deterministic(self):
         messages = [
             {"role": "user", "content": "def subtract(a, b):\n    return "},
         ]
-        assert serialize_messages(messages) == (
-            "<|user|>\ndef subtract(a, b):\n    return \n<|assistant|>"
+        first = serialize_messages(messages, nonce="fixed")
+        assert first == (
+            "<|rosetta:fixed:user|>\ndef subtract(a, b):\n    return \n"
+            "<|rosetta:fixed:assistant|>"
         )
-        assert serialize_messages(messages) == serialize_messages(messages)
+        assert serialize_messages(messages, nonce="fixed") == first
+        # Without an explicit nonce each call uses a fresh unpredictable one.
+        assert "<|rosetta:" in serialize_messages(messages)
 
     def test_image_omission_is_explicit_and_logged_without_content(self, caplog):
         url = "data:image/png;base64,AAAA_SECRET_PIXELS"
@@ -170,18 +175,29 @@ class TestTheRequestRewrite:
                 n=2,
                 stop=["\n"],
                 stream=False,
-            )
+            ),
+            nonce="n1",
         )
+        meta = fim.pop("_rosetta_fim")
         assert fim == {
-            "prompt": "<|system|>\nBe brief.\n<|user|>\nWrite subtract.\n<|assistant|>",
+            "prompt": (
+                "<|rosetta:n1:system|>\nBe brief.\n"
+                "<|rosetta:n1:user|>\nWrite subtract.\n"
+                "<|rosetta:n1:assistant|>"
+            ),
             "suffix": "",
             "stream": True,
             "max_tokens": 64,
             "temperature": 0.2,
             "top_p": 0.9,
             "n": 2,
-            "stop": ["\n"],
+            "stop": ["\n", "<|rosetta:n1:"],
         }
+        assert meta["nonce"] == "n1"
+        assert meta["engine"] == FIM_ENGINE_MODEL
+        assert meta["model"] == "some-chat-model"
+        assert meta["tools"] == []
+        assert meta["tool_choice"] == {"mode": "auto"}
         assert "model" not in fim
         assert "messages" not in fim
 
@@ -233,8 +249,10 @@ class TestTheRequestRewrite:
         assert "tool_call" in fim["prompt"]
         assert "prompt-level text emulation, not a native tool call" in fim["prompt"]
         assert "no native tool_calls" in caplog.text
-        assert "tool_choice is not enforced" in caplog.text
+        assert "tool_choice is enforced by the adapter" in caplog.text
         assert "get_weather" not in caplog.text
+        assert fim["_rosetta_fim"]["tool_choice"] == {"mode": "auto"}
+        assert fim["_rosetta_fim"]["tools"][0]["name"] == "get_weather"
 
     def test_is_idempotent_for_a_fim_shaped_body(self):
         body = {"prompt": "p", "suffix": "", "stream": True}
@@ -251,11 +269,17 @@ class TestTheRequestRewrite:
                 "messages": [{"role": "user", "content": "Say hi."}],
             }
         )
-        assert converted["prompt"] == "<|user|>\nSay hi.\n<|assistant|>"
+        nonce = converted["_rosetta_fim"].pop("nonce")
+        assert isinstance(nonce, str) and len(nonce) >= 16
+        assert converted["_rosetta_fim"]["engine"] == FIM_ENGINE_MODEL
+        assert converted["prompt"] == (
+            f"<|rosetta:{nonce}:user|>\nSay hi.\n<|rosetta:{nonce}:assistant|>"
+        )
         assert converted["suffix"] == ""
         assert converted["stream"] is True
         assert converted["max_tokens"] == 24
         assert converted["n"] == 1
+        assert converted["stop"] == [f"<|rosetta:{nonce}:"]
 
 
 class TestTheResponseRewrite:
@@ -490,10 +514,7 @@ class TestPromptToolEmulationValidator:
                 '{"tool_call":{"name":"get_weather","arguments":{"city":"Paris"},"id":"x"}}',
                 "exactly name and arguments",
             ),
-            (
-                '{"tool_calls":[{"name":"get_weather","arguments":{"city":"Paris"}}]}',
-                "top-level",
-            ),
+            ('{"tool_calls":[]}', "non-empty array"),
         ],
     )
     def test_rejects_malformed_or_invalid_calls(self, text, needle):
