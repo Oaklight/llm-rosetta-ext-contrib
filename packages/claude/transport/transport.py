@@ -416,6 +416,23 @@ def _system_envelope(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return blocks
 
 
+class InvalidRequestError(UpstreamConnectionError):
+    """The host's request cannot be replayed through the CLI.
+
+    The fault is the request's, not the upstream's: the lane answers it as
+    ``400 invalid_request_error``, the status the Messages API gives a
+    malformed body, instead of a ``502`` that looks like an outage.
+    """
+
+
+def _invalid_request_payload(message: str) -> dict[str, Any]:
+    """The Messages error envelope for a request the lane refuses."""
+    return {
+        "type": "error",
+        "error": {"type": "invalid_request_error", "message": message},
+    }
+
+
 def build_frames(body: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
     """Turn a Messages body into the CLI's system prompt and stdin frames.
 
@@ -444,7 +461,7 @@ def build_frames(body: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
         frames to write, oldest first.
 
     Raises:
-        UpstreamConnectionError: A role the CLI cannot replay, or a
+        InvalidRequestError: A role the CLI cannot replay, or a
             conversation that does not end with a non-empty user message
             (assistant prefill is not supported by the CLI).
     """
@@ -463,7 +480,7 @@ def build_frames(body: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
         elif role in ("user", "assistant"):
             blocks = _content_blocks(message.get("content"))
         else:
-            raise UpstreamConnectionError(
+            raise InvalidRequestError(
                 f"claude_cli: unsupported message role {role!r}; only user, "
                 "assistant and system can be replayed"
             )
@@ -474,7 +491,7 @@ def build_frames(body: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
             continue
         frames.append({"type": role, "message": {"role": role, "content": blocks}})
     if not frames or frames[-1]["type"] != "user":
-        raise UpstreamConnectionError(
+        raise InvalidRequestError(
             "claude_cli: the conversation must end with a non-empty user "
             "message; assistant prefill is unsupported"
         )
@@ -1179,6 +1196,29 @@ class _CliProcess:
             shutil.rmtree(self.workdir, ignore_errors=True)
         finally:
             self._release()
+
+
+class _RejectedStream(UpstreamStream):
+    """A stream that never started: the request was refused with a 400."""
+
+    def __init__(self, message: str) -> None:
+        self.status_code = 400
+        self._text = json.dumps(_invalid_request_payload(message), ensure_ascii=False)
+
+    async def read_error(self) -> str:
+        """The Messages error envelope, as text."""
+        return self._text
+
+    def __aiter__(self) -> AsyncIterator[dict[str, Any]]:
+        return self._empty()
+
+    @staticmethod
+    async def _empty() -> AsyncIterator[dict[str, Any]]:
+        return
+        yield  # pragma: no cover - makes this an async generator
+
+    async def close(self) -> None:
+        """Nothing to release."""
 
 
 class _TurnRefused(UpstreamConnectionError):
@@ -1923,7 +1963,15 @@ class ClaudeCliTransport(UpstreamTransport):
             UpstreamTimeoutError: The CLI stayed silent past the timeout.
         """
         provider_info = cast(CliProvider, provider_info)
-        stream = await self._turn(provider_info, body)
+        try:
+            stream = await self._turn(provider_info, body)
+        except InvalidRequestError as exc:
+            payload = _invalid_request_payload(str(exc))
+            return UpstreamResponse(
+                status_code=400,
+                body=payload,
+                raw_content=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            )
         try:
             assistant, result = await self._collect(stream)
         except UpstreamConnectionError:
@@ -1955,9 +2003,13 @@ class ClaudeCliTransport(UpstreamTransport):
             The turn's event stream.
 
         Raises:
-            UpstreamConnectionError: The CLI could not be started.
+            UpstreamConnectionError: The CLI could not be started.  A request
+                the CLI cannot replay is a 400 stream instead.
         """
-        return await self._turn(cast(CliProvider, provider_info), body)
+        try:
+            return await self._turn(cast(CliProvider, provider_info), body)
+        except InvalidRequestError as exc:
+            return cast(_CliStream, _RejectedStream(str(exc)))
 
     async def close(self) -> None:
         """Release transport resources.  Each turn owns its own process."""
