@@ -1,0 +1,117 @@
+# github_copilot: native GitHub Copilot shim
+
+`github_copilot--chat_completions` serves GitHub Copilot's native model plane over the OpenAI Chat Completions wire format. It is an experimental, direct-HTTP llm-rosetta extension: there is no standalone proxy, no Claude/agent runtime, and no dependency on the GitHub Copilot CLI or SDK. The only imports are the Python standard library and `llm_rosetta.contracts.*`.
+
+## Status
+
+Maturity: **experimental**. The wire facts below were reverse-engineered on 2026-12-19 from the community [`ericc-ch/copilot-api`](https://github.com/ericc-ch/copilot-api) source and cross-checked against the published `@github/copilot` 1.0.129 and `@github/copilot-sdk` 1.0.34 packages (the SDK is a JSON-RPC client for the CLI; its schema and prose confirm the `/chat/completions` path and the `/copilot_internal/v2/token` response shape). The official CLI binary itself was not executed and no live GitHub/Copilot endpoint was called: **no live verification exists yet**. The 57 package tests run entirely against mocked HTTP answers.
+
+## What the extension adds
+
+| File | Role |
+|:---|:---|
+| `provider.yaml` | Vendor manifest: `https://api.githubcopilot.com`, fixed editor fingerprint headers, `x-request-id`, `GITHUB_COPILOT_TOKEN` input default. |
+| `llm/provider.yaml` | The `github_copilot--chat_completions` leaf, `/models` path, and the `github_copilot` quota probe. |
+| `auth.py` | GitHub device flow, GitHub-token-to-Copilot-token exchange, refresh deadlines, record store, and the second `"github"` credential role for the usage read. |
+| `quota.py` | Advisory allowance probe against `https://api.github.com/copilot_internal/user`. |
+
+No request or response body transform is needed: Copilot's model plane speaks Chat Completions, including SSE streaming and function/tool calls, so core's `chat_completions` converter handles the wire body and the gateway handles HTTP.
+
+## Authentication and token lifecycle
+
+The exchange supports two paths and never logs a secret.
+
+### 1. Device sign-in (default)
+
+The shim implements the standard GitHub OAuth device flow with the public client id `Iv1.b507a08c87ecfe98` and scope `read:user` (the same constants `copilot-api` uses):
+
+1. `POST https://github.com/login/device/code` with `{client_id, scope}` returns `device_code`, `user_code`, `verification_uri`, `expires_in`, `interval`. The `device_code` is a secret and is only stored in `pending-login.json` (mode `0600`); the admin response returns the verification URL and user code, never the device code.
+2. `POST https://github.com/login/oauth/access_token` with `{client_id, device_code, grant_type: "urn:ietf:params:oauth:grant-type:device_code"}` is polled. `authorization_pending` keeps waiting; `slow_down` increases the interval by 5 s (bounded); `expired_token`, `access_denied` and the other terminal errors clear the pending file and fail.
+3. The resulting GitHub OAuth token is exchanged at `GET https://api.github.com/copilot_internal/v2/token` for a short-lived Copilot bearer token. That endpoint returns `token`, `expires_at` (epoch seconds) and `refresh_in` (seconds). The GitHub token is sent with `Authorization: token <github>` plus the editor fingerprint headers.
+4. `GET https://api.github.com/user` is called once, best-effort, for a display login / account id. A failure there does not fail the sign-in.
+
+The record (`credential.json`, mode `0600`, atomic write) lives under the gateway-supplied `<data_dir>/shim-auth/<provider>` directory, or `~/.config/llm-rosetta/github_copilot/<provider>` when the gateway has no data directory. Two configured providers therefore never share a record. The refresh deadline is `min(expires_at - 60, now + refresh_in - 60)` when the vendor supplies them; `next_refresh_at()` exposes it locally and the gateway's scheduled refresher uses the earlier of that deadline and `connection.token_refresh_interval` (1800 s fallback). A refresh re-runs only the Copilot token exchange; the device flow is not repeated.
+
+### 2. Existing GitHub token
+
+An operator may supply an existing GitHub token with Copilot access as the provider's `api_key` or through `GITHUB_COPILOT_TOKEN`. The exchange sets `consumes_key = True`, which tells the gateway the key is an *input* to the exchange rather than a second static credential. The token is exchanged for a Copilot bearer token on each mint and is never written to disk by this module. Consequently this path has no local account identity (`account_id()` returns `None`), no stored refresh deadline, and `needs_interactive_setup()` is `False`.
+
+### Errors and secret handling
+
+* A `401` from the Copilot token exchange raises `InteractiveSetupRequired`: the stored GitHub grant was revoked/expired and a human must sign in again. A `403` is an `AuthExchangeError` with the scrubbed vendor message (for example no Copilot entitlement).
+* All known secrets (device code, GitHub token, Copilot token) are scrubbed from vendor error text before it is raised.
+* HTTP redirects are refused, response bodies are capped at 1 MiB, and every call has a 20 s timeout.
+* `revoke()` deletes the local record and any pending sign-in and returns `False`. GitHub's public device-flow client has no client secret and cannot call the app's token-revocation endpoint; the grant remains valid at GitHub until the user revokes the application in GitHub Settings.
+
+## Model discovery
+
+`GET https://api.githubcopilot.com/models` with the Copilot bearer token returns the account's listing (`{data: [{id, name, vendor, capabilities: {family, limits, supports, tokenizer, type}, model_picker_enabled, preview, policy, version, ...}]}`). The gateway's admin model-fetch path uses `connection.models_path` directly, so the model roster follows the signed-in plan/organisation instead of a static list. No `model_list_transform` filters it (matching `copilot-api`'s model route), and no `model_limits` are declared because none were measured live. Availability and the exact models differ by plan and can change.
+
+## Request headers
+
+Static fingerprint headers (from `copilot-api` 0.26.7):
+
+| Header | Value |
+|:---|:---|
+| `Authorization` | `Bearer <Copilot token>` (from `auth.py`) |
+| `copilot-integration-id` | `vscode-chat` |
+| `editor-version` | `vscode/1.104.3` |
+| `editor-plugin-version` | `copilot-chat/0.26.7` |
+| `user-agent` | `GitHubCopilotChat/0.26.7` |
+| `openai-intent` | `conversation-panel` |
+| `x-github-api-version` | `2025-04-01` |
+| `x-vscode-user-agent-library-version` | `electron-fetch` |
+| `x-request-id` | fresh value per upstream request (gateway `request_header`) |
+
+**Caveat — two per-request headers are not implemented in this MVP.** `copilot-api` sets `X-Initiator` to `agent` when the request history contains an `assistant` or `tool` message and to `user` otherwise, and sets `Copilot-Vision-Request: true` when any message part is an `image_url`. Neither depends on a static connection value: the Rosetta shim contract exposes only body transforms, not request-header transforms. A faithful implementation would need an extension transport sidecar that reimplements the HTTP client; that was left out to keep the shim minimal and stdlib-only. The consequences are unverified: requests may be attributed differently for usage/rate accounting, and vision requests may be refused or behave differently without the vision header. Do not rely on image input until this is measured and, if needed, implemented.
+
+## Streaming, tool calls, and request surface
+
+The Copilot model plane accepts the standard OpenAI Chat Completions body (`messages`, `tools`, `tool_choice`, `stream`, etc.) and answers plain JSON or `text/event-stream` with `data: {...}` chunks ending in `[DONE]`. The core `chat_completions` converter and gateway transport handle both; the package adds no body transforms and tests a `messages -> chat_completions` request with tool definitions and a streamed `tool_calls` delta sequence. Tool result replay (`role: "tool"`, `tool_call_id`) is likewise the standard Chat Completions shape. The shim covers `chat_completions` only; embeddings, Anthropic `/v1/messages` and Responses are not declared (clients may still reach Chat Completions through the gateway's own conversion when configured).
+
+## Allowance / quota probe
+
+`GET https://api.github.com/copilot_internal/user` is authenticated with the GitHub token (`Authorization: token <github>`), not the Copilot token; the Copilot token is refused there. `quota.py` therefore declares `credential_role = "github"`. The gateway asks `auth.py` for that role and marks the reading **advisory**: it is displayed on the panel and never demotes a model credential. The probe maps `quota_snapshots.chat`, `quota_snapshots.completions` and `quota_snapshots.premium_interactions` to `QuotaWindow`s, derives used share from `percent_remaining` (or `entitlement`/`remaining` as a fallback), treats `unlimited` as not exhausted, attaches `quota_reset_date` when it parses, and reports `copilot_plan` (falling back to `access_type_sku`) as the plan. The probe is polled every 300 s. In-band classification is limited to HTTP 429 and 403 bodies whose wording explicitly says rate limit / too many requests; authorization 403s are not demoted.
+
+## Errors
+
+The extension does not proxy model traffic itself. Model-plane errors (for example 400 on an unsupported model, 401, 403, 429, 5xx) are returned by the gateway from the upstream response; upstream error bodies are not transformed. The 401 path triggers the gateway's reactive credential refresh, which re-exchanges the stored GitHub token; if GitHub refuses that with 401 the exchange reports that interactive sign-in is required. The usage read has its own `describe_error()` wording for 401/403/other statuses.
+
+## Terms, privacy, and account risks
+
+* This is **not** a supported GitHub API. It reproduces wire behavior observed in a third-party reverse-engineered project (`copilot-api`) and in the official CLI's network surface. GitHub can change endpoints, headers, token lifetimes or the model schema at any time.
+* Use only with your own GitHub Copilot subscription and within GitHub's [Acceptable Use Policies](https://docs.github.com/site-policy/acceptable-use-policies/github-acceptable-use-policies) and [GitHub Copilot terms](https://docs.github.com/site-policy/github-terms/github-terms-for-additional-products-and-features#github-copilot). `copilot-api`'s own README warns that excessive automated or scripted use (including rapid or bulk requests) may trigger GitHub abuse detection, a Security warning, or temporary suspension of Copilot access.
+* This shim does **not** implement rate-limit evasion, retry amplification or bulk traffic. Keep request rates normal and human-paced.
+* Prompts sent through the lane go to GitHub Copilot under GitHub's terms and privacy policy; this repository adds no logging of prompt bodies or tokens, but the gateway's own request logging behavior is separate.
+* No tokens, device codes or account records exist in this repository or in tests; tests use fake values and a fake HTTP transport.
+
+## Configuration
+
+The shim defaults to the individual Copilot host `https://api.githubcopilot.com`. A business or enterprise plan may need the matching host (`https://api.business.githubcopilot.com` or `https://api.enterprise.githubcopilot.com`) set as the provider's `base_url`; `copilot-api` selects this from an account-type flag, which this extension does not infer. The model-plane URL template is `{base_url}/chat/completions` and the listing is `connection.models_path`.
+
+```jsonc
+{
+  "providers": {
+    "copilot": {
+      "type": "github_copilot--chat_completions"
+      // optional existing-token path: "api_key": "<github token>" (or set GITHUB_COPILOT_TOKEN)
+      // optional business/enterprise host: "base_url": "https://api.business.githubcopilot.com"
+    }
+  },
+  "models": {
+    "gpt-4.1": { "provider": "copilot" }
+  }
+}
+```
+
+With no token supplied, sign in once from the gateway admin panel's browser/device sign-in: the panel shows the GitHub verification URL and the user code, the operator approves the device at GitHub, then clicks **Complete sign-in** (the device flow has no redirect callback, so a single poll happens on that click; click again if GitHub has not registered the approval yet). Alternatively run the exchange's blocking `login()` flow on a machine with a browser (for example via `llm-rosetta-gateway credential <provider> --out …`) and install the record. The device code lasts 900 s by default; starting sign-in again supersedes an unfinished attempt.
+
+## Verified tests
+
+`python -m pytest packages/github_copilot -q`: 57 passed. Coverage includes mocked device start/poll/slow_down/expiry/denial, secret scrubbing, token exchange and refresh timing, the `consumes_key` path without disk writes, record permissions and per-provider isolation, install validation, quota parsing and advisory role wiring, shim registration/headers, a tool-definition request conversion, and a streamed tool-call delta sequence. No live request was made.
+
+## Development
+
+- `llm-rosetta ext check packages/github_copilot` validates the folder, manifest, shim tree and wheel.
+- `python scripts/check_layout.py` validates repository layout.
+- `python -m pytest packages/github_copilot -q` runs the mocked tests.

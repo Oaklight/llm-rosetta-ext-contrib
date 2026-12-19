@@ -1,0 +1,15 @@
+# One manifest per extension folder; the schema is contracts/extension_manifest.schema.json.
+id: github_copilot
+name: "GitHub Copilot"
+version: 0.1.0
+maturity: experimental
+tags: ["tier:subscription", "auth:device"]
+homepage: https://github.com/Oaklight/llm-rosetta-ext-contrib/tree/main/packages/github_copilot
+requires:
+  surface: 1
+  ir: 1
+provides:
+  shims: [github_copilot--chat_completions]
+summary:
+  en: "Experimental native GitHub Copilot shim over Chat Completions: device sign-in or an existing GitHub token, Copilot token exchange/refresh, account model list, SSE and tools, with an advisory allowance probe."
+  zh: "实验性原生 GitHub Copilot 适配（Chat Completions）：支持设备授权登录或现有 GitHub 令牌、Copilot 令牌交换与刷新、账号模型列表、SSE 与工具调用，以及提示性额度探测。"
