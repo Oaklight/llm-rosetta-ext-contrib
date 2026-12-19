@@ -39,6 +39,7 @@ from llm_rosetta_ext.claude.transport.transport import (
     _response_body,
     _signal_tree,
     _with_system_reminder,
+    InvalidRequestError,
     build_frames,
     conversation_session_id,
     make_restorer,
@@ -711,7 +712,7 @@ class TestFrames:
         assert "shouldQuery" not in frames[2]
 
     def test_assistant_prefill_is_refused(self) -> None:
-        with pytest.raises(UpstreamConnectionError, match="assistant prefill"):
+        with pytest.raises(InvalidRequestError, match="assistant prefill"):
             build_frames(
                 {
                     "messages": [
@@ -1998,6 +1999,44 @@ class TestTurn:
             await asyncio.wait_for(
                 transport.send_streaming(provider, "", _turn()), timeout=5
             )
+
+    async def test_an_unreplayable_request_is_a_400_not_a_502(self, tmp_path):
+        transport = ClaudeCliTransport(timeout=5)
+        provider = _provider((str(tmp_path / "never-started"),))
+        body = {"model": "m", "max_tokens": 8, "messages": []}
+
+        response = await transport.send(provider, "", body)
+
+        assert response.status_code == 400
+        assert response.body == {
+            "type": "error",
+            "error": {
+                "type": "invalid_request_error",
+                "message": response.body["error"]["message"],
+            },
+        }
+        assert "non-empty user message" in response.body["error"]["message"]
+
+        stream = await transport.send_streaming(provider, "", body)
+        async with stream:
+            assert stream.is_error
+            assert stream.status_code == 400
+            envelope = json.loads(await stream.read_error())
+            assert envelope["error"]["type"] == "invalid_request_error"
+            assert [event async for event in stream] == []
+        await transport.close()
+
+    async def test_a_400_request_releases_the_slot(self, tmp_path):
+        transport = ClaudeCliTransport(timeout=5)
+        provider = _provider((str(tmp_path / "never-started"),))
+        body = {"model": "m", "max_tokens": 8, "messages": []}
+
+        for _ in range(3):
+            response = await asyncio.wait_for(
+                transport.send(provider, "", body), timeout=5
+            )
+            assert response.status_code == 400
+        await transport.close()
 
     async def test_an_error_result_raises(self, monkeypatch, tmp_path):
         monkeypatch.setenv("FAKE_CLI_MODE", "error")
