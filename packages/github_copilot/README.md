@@ -4,7 +4,7 @@
 
 ## Status
 
-Maturity: **experimental**. The wire facts below were reverse-engineered on 2026-12-19 from the community [`ericc-ch/copilot-api`](https://github.com/ericc-ch/copilot-api) source and cross-checked against the published `@github/copilot` 1.0.129 and `@github/copilot-sdk` 1.0.34 packages (the SDK is a JSON-RPC client for the CLI; its schema and prose confirm the `/chat/completions` path and the `/copilot_internal/v2/token` response shape). The official CLI binary itself was not executed and no live GitHub/Copilot endpoint was called: **no live verification exists yet**. The 57 package tests run entirely against mocked HTTP answers.
+Maturity: **experimental**. The wire facts below were reverse-engineered on 2026-12-19 from the community [`ericc-ch/copilot-api`](https://github.com/ericc-ch/copilot-api) source and cross-checked against the published `@github/copilot` 1.0.129 and `@github/copilot-sdk` 1.0.34 packages (the SDK is a JSON-RPC client for the CLI; its schema and prose confirm the `/chat/completions` path and the `/copilot_internal/v2/token` response shape). The official CLI binary itself was not executed. The 57 package tests run entirely against mocked HTTP answers; one minimal live device-flow and model-plane smoke check was run on 2026-12-19 (below).
 
 ## What the extension adds
 
@@ -45,7 +45,7 @@ An operator may supply an existing GitHub token with Copilot access as the provi
 
 ## Model discovery
 
-`GET https://api.githubcopilot.com/models` with the Copilot bearer token returns the account's listing (`{data: [{id, name, vendor, capabilities: {family, limits, supports, tokenizer, type}, model_picker_enabled, preview, policy, version, ...}]}`). The gateway's admin model-fetch path uses `connection.models_path` directly, so the model roster follows the signed-in plan/organisation instead of a static list. No `model_list_transform` filters it (matching `copilot-api`'s model route), and no `model_limits` are declared because none were measured live. Availability and the exact models differ by plan and can change.
+`GET https://api.githubcopilot.com/models` with the Copilot bearer token returns the account's listing (`{data: [{id, name, vendor, capabilities: {family, limits, supports, tokenizer, type}, model_picker_enabled, preview, policy, version, ...}]}`). The gateway's admin model-fetch path uses `connection.models_path` directly, so the model roster follows the signed-in plan/organisation instead of a static list. No `model_list_transform` filters it (matching `copilot-api`'s model route), and no `model_limits` are declared because no field was verified as authoritative. Availability and the exact models differ by plan and can change. On the 2026-12-19 live check the endpoint answered HTTP 200 with 47 entries (including chat, embedding and internal-looking IDs); no entry had `model_picker_enabled` truthy in that response.
 
 ## Request headers
 
@@ -106,9 +106,29 @@ The shim defaults to the individual Copilot host `https://api.githubcopilot.com`
 
 With no token supplied, sign in once from the gateway admin panel's browser/device sign-in: the panel shows the GitHub verification URL and the user code, the operator approves the device at GitHub, then clicks **Complete sign-in** (the device flow has no redirect callback, so a single poll happens on that click; click again if GitHub has not registered the approval yet). Alternatively run the exchange's blocking `login()` flow on a machine with a browser (for example via `llm-rosetta-gateway credential <provider> --out …`) and install the record. The device code lasts 900 s by default; starting sign-in again supersedes an unfinished attempt.
 
+## Verified live: 2026-12-19
+
+Maturity remains **experimental**; this is one minimal smoke check on a single individual account, not broad plan coverage. The device flow was approved in a local Chromium session and completed through the extension's own `complete_login`; the resulting credential record was stored with mode `0600` under `~/.config/llm-rosetta/github_copilot/github-copilot-live/` and no token was printed or logged.
+
+All requests used the shim's provider manifest headers, the exchanged Copilot bearer token, and the native Python client; the chat, stream and tool requests also passed through `ConversionPipeline("messages", "chat_completions", target_shim="github_copilot--chat_completions")` after loading the package with `load_providers_from_dir`.
+
+| Check | Result |
+|:---|:---|
+| `GET /models` | HTTP 200, `object: list`, 47 model entries. IDs observed (public identifiers, no account data): `albatross`, `claude-fable-5.1`, `claude-fable-5.2`, `claude-haiku-5.5`, `claude-opus-5.5`, `claude-opus-5`, `claude-sonnet-5.5`, `claude-sonnet-5`, `copilot-search-a`, `copilot-search-b`, `eagle-bald`, `gpt-5.4-nano`, `gpt-5.6-luna`, `gpt-5.6-sol`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-luna-decisions`, `gpt-6-luna`, `gpt-6-sol`, `hawk-goshawk`, `hawk-redtail`, `kimi-k3.1-pro`, `kimi-k3-base`, `mai-code-2-flash`, `mai-code-2.1`, `mai-code-2`, `microsoft-decision-1-1`, `gpt-4o-mini-2024-07-18`, `gpt-4o-2024-11-20`, `gpt-4o-2024-08-06`, `text-embedding-3-small`, `text-embedding-3-small-inference`, `claude-haiku-4.5`, `gpt-4.1-2025-04-14`, `gpt-5.6-luna-free-auto`, `gpt-41-copilot`, `gpt-3.5-turbo-0613`, `gpt-4`, `gpt-4-0613`, `gpt-4-0125-preview`, `gpt-4o-2024-05-13`, `gpt-4-o-preview`, `gpt-4.1`, `gpt-3.5-turbo`, `gpt-4o-mini`, `gpt-4o`, `text-embedding-ada-002`. |
+| Non-stream chat | HTTP 200 `application/json`; requested `gpt-4o-mini`, answered `gpt-4o-mini-2024-07-18`; `finish_reason: stop`; content `pong`; usage `prompt 15 / completion 1 / total 16`. Rosetta converted it to a Messages response (`type: message`, `stop_reason: end_turn`, text `pong`, input 15 / output 1). |
+| SSE stream chat | HTTP 200 `text/event-stream`; 7 `data:` lines ending in `[DONE]`, 5 choice chunks; `finish_reason: stop`; text `one two three`; usage `prompt 16 / completion 3 / total 19`. Rosetta's stream processor emitted 8 Messages events including `message_start`, content deltas, `message_delta` and `message_stop`. |
+| Tool call | Forced `get_weather` via a Messages `tool_choice` converted to `{"type": "function", "function": {"name": "get_weather"}}`; HTTP 200; one function call `{"city": "Paris"}` with an id; usage `prompt 71 / completion 5 / total 76`. The vendor returned `finish_reason: "stop"` with the tool call present; Rosetta converted it to `stop_reason: tool_use` with one `tool_use` block whose input was `{"city": "Paris"}`. |
+
+Observed caveats from this run:
+
+- The device sign-in's best-effort `GET /user` left the stored `user` map empty, so `describe()` had no login label and `account_id()` stayed `None` for this record. Sign-in, token exchange and inference were unaffected; this was not investigated further during the minimal run.
+- The Copilot token response gave a roughly 24-hour token lifetime in this run; `token_refresh_interval: 1800` and `next_refresh_at()` still renew well before expiry.
+- The tool-call response's `finish_reason` was `stop` rather than `tool_calls` while `tool_calls` was present; downstream code should inspect `tool_calls`/converted `tool_use` blocks rather than rely on that finish reason alone.
+- The two dynamic request headers (`X-Initiator`, `Copilot-Vision-Request`) remain unimplemented as described above; this smoke run used text-only requests and did not test vision.
+
 ## Verified tests
 
-`python -m pytest packages/github_copilot -q`: 57 passed. Coverage includes mocked device start/poll/slow_down/expiry/denial, secret scrubbing, token exchange and refresh timing, the `consumes_key` path without disk writes, record permissions and per-provider isolation, install validation, quota parsing and advisory role wiring, shim registration/headers, a tool-definition request conversion, and a streamed tool-call delta sequence. No live request was made.
+`python -m pytest packages/github_copilot -q`: 57 passed. Coverage includes mocked device start/poll/slow_down/expiry/denial, secret scrubbing, token exchange and refresh timing, the `consumes_key` path without disk writes, record permissions and per-provider isolation, install validation, quota parsing and advisory role wiring, shim registration/headers, a tool-definition request conversion, and a streamed tool-call delta sequence. The separate live smoke results are recorded above; the package tests themselves make no network calls.
 
 ## Development
 
