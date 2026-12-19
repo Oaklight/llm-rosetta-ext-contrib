@@ -23,7 +23,12 @@ def test_metadata_is_experimental_and_names_the_shim():
     assert plugin["maturity"] == "experimental"
     assert plugin["version"] == "0.1.0"
     assert plugin["tags"] == ["tier:subscription", "auth:device"]
-    assert plugin["provides"]["shims"] == [SHIM]
+    assert plugin["provides"]["shims"] == [
+        "github_copilot--chat_completions",
+        "github_copilot--embedding",
+        "github_copilot--systemone",
+        "github_copilot--openai_decisions",
+    ]
 
     pyproject = (_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert 'version = "0.1.0"' in pyproject

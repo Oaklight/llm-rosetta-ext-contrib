@@ -17,8 +17,10 @@ unlimited, overage_permitted, overage_count, quota_id}}}``.
 Windows are named by the vendor's own buckets.  A window's ``used_percent`` is
 derived from ``percent_remaining`` when present (clamped 0–100), otherwise
 from ``(entitlement - remaining) / entitlement``; an ``unlimited`` bucket
-reports no used share.  ``quota_reset_date`` is the next account reset, which
-is a date or ISO timestamp; it is attached to every window.
+reports no used share, and a zero-entitlement bucket that is not unlimited is
+reported as ``not_included`` with no used share rather than as 100% used.
+``quota_reset_date`` is the next account reset, which is a date or ISO
+timestamp; it is attached to every window.
 
 The loader executes this file as a **flat module**: standard library plus
 ``llm_rosetta.contracts.quota`` only.
@@ -89,9 +91,24 @@ def _reset_at(value: Any) -> datetime | None:
     return parsed
 
 
-def _used_percent(snapshot: dict[str, Any]) -> float | None:
-    """Return the used share of one snapshot, or ``None`` when unlimited/unknown."""
+def _not_included(snapshot: dict[str, Any]) -> bool:
+    """True for a bucket this account has no allowance for (0 of 0, not unlimited).
+
+    The live ``free_limited_copilot`` snapshot reports such buckets as
+    ``{entitlement: 0, remaining: 0, percent_remaining: 0, unlimited: false}``.
+    That is "not included in this plan", not "100% consumed"; reporting it as
+    100% used would misdescribe the account.
+    """
     if snapshot.get("unlimited") is True:
+        return False
+    entitlement = _number(snapshot.get("entitlement"))
+    remaining = _number(snapshot.get("remaining"))
+    return entitlement == 0 and remaining == 0
+
+
+def _used_percent(snapshot: dict[str, Any]) -> float | None:
+    """Return the used share of one snapshot, or ``None`` when not applicable/unknown."""
+    if snapshot.get("unlimited") is True or _not_included(snapshot):
         return None
     percent_remaining = _number(snapshot.get("percent_remaining"))
     if percent_remaining is not None:
@@ -154,6 +171,7 @@ class GitHubCopilotQuota:
             if not isinstance(snapshot, dict):
                 continue
             unlimited = snapshot.get("unlimited") is True
+            not_included = _not_included(snapshot)
             windows.append(
                 QuotaWindow(
                     name=name,
@@ -161,9 +179,13 @@ class GitHubCopilotQuota:
                     span_seconds=None,
                     resets_at=resets_at,
                     # "ok" keeps a valid unlimited bucket from reading as
-                    # exhausted (QuotaWindow.exhausted treats unknown status
-                    # words as blocking).
-                    status="ok" if unlimited else "",
+                    # exhausted.  "not_included" (0 of 0, not unlimited) is a
+                    # blocking status word, so QuotaWindow.exhausted is True
+                    # for a bucket this plan does not grant; its used_percent
+                    # stays None instead of a misleading 100.
+                    status=(
+                        "ok" if unlimited else ("not_included" if not_included else "")
+                    ),
                 )
             )
         if not windows:

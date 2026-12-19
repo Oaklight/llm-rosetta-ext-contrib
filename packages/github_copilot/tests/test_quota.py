@@ -130,6 +130,56 @@ class TestTheParse:
         assert premium.status == "ok"
         assert premium.exhausted is False
 
+    def test_zero_entitlement_bucket_is_not_included_not_exhausted_percent(self):
+        # Exact snapshot shape observed live for access_type_sku
+        # "free_limited_copilot" on 2026-12-19.
+        body = {
+            "copilot_plan": "individual",
+            "access_type_sku": "free_limited_copilot",
+            "quota_reset_date": "2027-01-01",
+            "quota_snapshots": {
+                "chat": {
+                    "entitlement": 200,
+                    "remaining": 200,
+                    "quota_remaining": 200.0,
+                    "percent_remaining": 100.0,
+                    "unlimited": False,
+                    "overage_count": 0,
+                    "overage_permitted": False,
+                    "quota_id": "chat",
+                },
+                "completions": {
+                    "entitlement": 2000,
+                    "remaining": 1999,
+                    "quota_remaining": 1999.0,
+                    "percent_remaining": 99.9,
+                    "unlimited": False,
+                    "overage_count": 0,
+                    "overage_permitted": False,
+                    "quota_id": "completions",
+                },
+                "premium_interactions": {
+                    "entitlement": 0,
+                    "remaining": 0,
+                    "quota_remaining": 0.0,
+                    "percent_remaining": 0.0,
+                    "unlimited": False,
+                    "overage_count": 0,
+                    "overage_permitted": False,
+                    "quota_id": "premium_interactions",
+                },
+            },
+        }
+        plan, windows = GitHubCopilotQuota().parse(body)
+        assert plan == "individual"
+        assert windows[0].used_percent == pytest.approx(0.0)
+        assert windows[1].used_percent == pytest.approx(0.1)
+        assert windows[2].used_percent is None
+        assert windows[2].status == "not_included"
+        assert windows[2].exhausted is True
+        assert windows[0].exhausted is False
+        assert windows[1].exhausted is False
+
     def test_exhausted_bucket_is_exhausted(self):
         body = _usage_body()
         body["quota_snapshots"]["chat"]["percent_remaining"] = 0.0

@@ -21,7 +21,16 @@ package-dir = { "llm_rosetta_ext.github_copilot" = "." }
 packages = ["llm_rosetta_ext.github_copilot"]
 
 [tool.setuptools.package-data]
-"llm_rosetta_ext.github_copilot" = ["llm/provider.yaml", "plugin.yaml", "provider.yaml"]
+"llm_rosetta_ext.github_copilot" = [
+    "llm/provider.yaml",
+    "embeddings/provider.yaml",
+    "embeddings/transforms.py",
+    "decisions/*/provider.yaml",
+    "decisions/*/transforms.py",
+    "plugin.yaml",
+    "provider.yaml",
+    "RESEARCH.md",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
