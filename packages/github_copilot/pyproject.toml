@@ -22,7 +22,8 @@ packages = ["llm_rosetta_ext.github_copilot"]
 
 [tool.setuptools.package-data]
 "llm_rosetta_ext.github_copilot" = [
-    "llm/provider.yaml",
+    "llm/*/provider.yaml",
+    "llm/*/transforms.py",
     "embeddings/provider.yaml",
     "embeddings/transforms.py",
     "decisions/*/provider.yaml",

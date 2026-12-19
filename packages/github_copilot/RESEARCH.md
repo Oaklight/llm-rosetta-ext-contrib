@@ -2,7 +2,7 @@
 
 These notes record what a single individual account exposed on 2026-12-19. They contain no tokens, account identifiers or request headers with credentials. The model table is sanitized vendor metadata from `GET https://api.githubcopilot.com/models`; model IDs and names are public vendor identifiers.
 
-Method: the stored device-flow credential was used to mint a Copilot bearer token through the extension's own exchange. Live model-plane probes were minimal and normal-rate (one `/models` read, controlled embedding/decision probes, one FIM probe); no bulk sweep, retry loop or quota workaround was used. The account snapshot was read once at `GET https://api.github.com/copilot_internal/user` with the GitHub token.
+Method: the stored device-flow credential was used to mint a Copilot bearer token through the extension's own exchange. Live model-plane probes were minimal and normal-rate: one `/models` read, bounded embedding/decision probes (one controlled set per model, plus a small batch/dimension/error check), and two FIM probes (an initial boundary probe and one opt-in lane smoke using a code-completion prompt); no bulk sweep, retry loop or quota workaround was used. Account snapshots were read at `GET https://api.github.com/copilot_internal/user` with the GitHub token before and after the bounded probes.
 
 ## 1. Model catalog snapshot (47 entries)
 
@@ -86,6 +86,12 @@ The catalog lists 47 entries, but this run proved callability only for the probe
 | Decisions / `gpt-6-luna-decisions` | `POST /v1/decisions` | HTTP 200; response model `gpt-6-luna`; answers `predicate urgent probability 0.42`, `choice dept billing confidence 1.0`; usage `input_tokens 264`, `total_tokens 264`. |
 | Decisions / `microsoft-decision-1-1` | `POST /v1/systemone` | HTTP 200; response model `microsoft-decision-1.1`; answers `noul is_urgent 0.995864`, choice dept `billing 0.75349 / technical 0.2465`; usage `input_tokens 80`, `output_tokens 2`. |
 | Completion / `gpt-41-copilot` | FIM probe on `copilot-proxy.githubusercontent.com` | HTTP 200 `text/event-stream`; 5 `data:` lines ending `[DONE]`, 4 chunks; first chunk keys `choices` only; text `a - b`; no model, usage or tool calls. |
+| Embeddings / batch of 2 + whitespace | `POST /embeddings`, `{"model":"text-embedding-3-small","input":["hello world"," hello world "]}` | HTTP 200; 2 vectors, indices `[0,1]`, default dim 1536, usage `prompt_tokens 5 / total_tokens 5`; norms `1.000302`/`1.000163`; cosine `0.807824`, max abs diff `0.091461` (whitespace is not normalized to the same vector). |
+| Embeddings / `dimensions: 16` | `{"model":"text-embedding-3-small","input":["hello world"],"dimensions":16}` | HTTP 200; one 16-dim vector, norm `1.000184`, usage `prompt_tokens 2 / total_tokens 2`. |
+| Embeddings / empty list | `{"model":"text-embedding-3-small","input":[]}` | HTTP 400, `Content-Type: text/plain; charset=utf-8`, body `Bad Request` (same opaque error as string input). |
+| Decisions / controlled set (OpenAI wire) | `POST /v1/decisions`, `gpt-6-luna-decisions`, `predicate` + `choice` + `score` | HTTP 200; model `gpt-6-luna`; `urgent` 0.88; `dept` choice billing 1.0, confidence 1.0; `severity` score 1.28, probabilities Low 0.0 / Medium 0.72 / High 0.28, confidence 0.58; usage `input_tokens 384`, `output_tokens 0`, `total_tokens 384`. |
+| Decisions / controlled set (System One) | `POST /v1/systemone`, `microsoft-decision-1-1`, `noul` + `choice` + `score` | HTTP 200; model `microsoft-decision-1.1`; `urgent` noul 0.962366; `dept` choice billing 0.999126, confidence 0.998252; `severity` score 1.492890, legend `0=Low/1=Medium/2=High`, probabilities 0.022694 / 0.461721 / 0.515584, confidence 0.273377; usage `input_tokens 95`, `output_tokens 3`. |
+| Completion / FIM lane smoke | `github_copilot--fim_chat_completions` request transform + code-completion prompt to `copilot-proxy.githubusercontent.com` | HTTP 200 `text/event-stream`; 4 raw chunks, each key set only `choices`, finish `stop`, no model/usage; transformed Chat Completions stream: text `a - b`, model `gpt-41-copilot`, finish `stop`, no tool calls/usage; Messages fold: text `a - b`, `gpt-41-copilot`, `stop_reason: end_turn`, zero placeholder usage. |
 
 No claim is made that the other listed IDs are callable on this account, or that a listed model is available on every endpoint shown by the catalog.
 
@@ -109,6 +115,7 @@ Findings and limits of this evidence:
 
 - The only allowance buckets returned are chat, completions and premium interactions. There is **no separate embeddings or decisions quota bucket** in this account snapshot.
 - The live embedding and decision probes answered HTTP 200 under the same account/plan. That proves endpoint access in this run, not that embeddings or decisions are free, unlimited, or exempt from the usage-based billing warning that was attached to every catalog entry.
+- A before/after snapshot around the bounded embeddings and decisions probes was identical: every bucket value above was unchanged. Either those calls do not meter against these three buckets, or the snapshot is delayed/does not expose their billing. Neither conclusion proves free or unlimited use; the catalog's usage-based billing warning still applies.
 - `premium_interactions` has zero entitlement and is not unlimited. It must be read as **not included**, not as "100% used" or "unlimited". `quota.py` maps zero-entitlement buckets to `status: "not_included"` and `used_percent: None` (still `exhausted: true`).
 - `quota_reset_date` is `2027-01-01` on this snapshot. The reset date alone does not say which buckets reset or how billing meters embeddings/decisions.
 - The probe read is advisory. It is authenticated with the GitHub token and must not be used to demote the model credential.
@@ -127,9 +134,12 @@ Findings and limits of this evidence:
 
 - `POST https://api.githubcopilot.com/embeddings`
 - Same bearer token and static fingerprint headers.
-- Request: `{"model": "<id>", "input": ["..."], "dimensions": <optional int>}`. Array input is required in practice: a string input returned HTTP 400 `text/plain` `Bad Request` with no JSON detail. Core's `openai` embedding converter normalizes a string input to a list.
+- Request: `{"model": "<id>", "input": ["..."], "dimensions": <optional int>}`. Array input is required in practice: a string input returned HTTP 400 `text/plain` `Bad Request`; an empty list `[]` returned the same opaque 400. No structured error body was observed. Core's `openai` embedding converter normalizes a string input to a list before sending.
 - Response observed: `{"data": [{"index": 0, "embedding": [...]}], "usage": {"prompt_tokens": 2, "total_tokens": 2}}`. Top-level `object` and `model` were absent; the converter fills the response envelope and model default.
-- Catalog models: `text-embedding-3-small` (max_inputs 512, supports dimensions, tokenizer cl100k_base), `text-embedding-3-small-inference` (same family/tokenizer/supports, limits null), `text-embedding-ada-002` (limits max_inputs 512, supports empty, version string `text-embedding-3-small`). Only the first two were probed.
+- Batching: a batch of two short inputs returned two vectors in input order (`index` `[0,1]`) with `usage.prompt_tokens 5 / total_tokens 5`. No batch-size or rate probing was done; metadata declares `max_inputs` 512 for the catalog entries.
+- Dimensions: omitting `dimensions` returned 1536-dimensional vectors; `dimensions: 16` returned 16 dimensions; earlier `dimensions: 64` probes returned 64. The catalog marks `supports.dimensions: true`; no invalid-dimensions probe beyond the empty-list 400 was run.
+- Norm/input behavior: vector L2 norms were `1.000302`/`1.000163` (default dims) and `1.000184` (16 dims) — approximately unit length, not exactly 1.0. Input whitespace is not normalized: `"hello world"` and `" hello world "` produced different vectors (cosine `0.807824`, max abs diff `0.091461`).
+- Catalog models: `text-embedding-3-small` (max_inputs 512, supports dimensions, tokenizer cl100k_base), `text-embedding-3-small-inference` (same family/tokenizer/supports, limits null), `text-embedding-ada-002` (limits max_inputs 512, supports empty, version string `text-embedding-3-small`). `text-embedding-3-small` and `-inference` were probed; `ada-002` was not.
 
 ### 3.3 Decisions (implemented lanes `github_copilot--openai_decisions` and `github_copilot--systemone`)
 
@@ -147,36 +157,68 @@ System One wire (`microsoft-decision-1-1`):
 
 Both decision lanes return probabilistic typed answers, not chat completions. Their catalog `supports` maps were empty, so tool-call, streaming or vision behavior on these endpoints is unverified.
 
-### 3.4 FIM / inline completion (researched, NOT exposed as a chat lane)
+
+#### Controlled comparison and schema notes (2026-12-19)
+
+Both models answered the same controlled customer-billing state and equivalent urgent/choice/severity questions:
+
+| Aspect | `gpt-6-luna-decisions` (`/v1/decisions`) | `microsoft-decision-1-1` (`/v1/systemone`) |
+|:---|:---|:---|
+| Response model | `gpt-6-luna` | `microsoft-decision-1.1` |
+| Question/answer shape | `questions` array; `answers` array with `type` + `name` | `questions` map; `answers` map keyed by question id |
+| Assertion | `predicate` -> `{"type":"predicate","probability":0.88}` | `noul` -> `{"type":"noul","noul":0.962366}` |
+| Choice | `choice` + `probabilities:[{value,probability}]`; billing 1.0/technical 0.0, confidence 1.0 | `choice` + `probabilities:{value:probability}`; billing 0.999126/technical 0.000874, confidence 0.998252 |
+| Score | `score` 1.28; `probabilities:[{value,label,probability}]` Low 0/Medium 0.72/High 0.28; confidence 0.58 | `score` 1.492890; `legend:{0:Low,1:Medium,2:High}` + `probabilities:{0:0.022694,1:0.461721,2:0.515584}`; confidence 0.273377 |
+| Usage | `input_tokens 384`, `output_tokens 0`, `total_tokens 384`, nested input/output detail maps | `input_tokens 95`, `output_tokens 3` |
+| Policy metadata | `policy: null`; max context 1,000,000 / prompt 872,000; picker off | `policy: null`; limits null / supports `{}`; picker off |
+
+Observations, not claims of statistical calibration:
+
+- In both single controlled samples, `score` equals the probability-weighted ordinal of the returned level probabilities (OpenAI: `0*0 + 1*0.72 + 2*0.28 = 1.28`; System One: `0*0.022694 + 1*0.461721 + 2*0.515584 = 1.492890`). This is a schema/consistency observation, not proof of a general formula.
+- Both binary choice confidences equal `top probability - runner-up probability` in these samples (OpenAI 1.0 - 0.0; System One 0.999126 - 0.000874 = 0.998252); with more than two choices the formula was not tested.
+- Probabilities differ between models on the same state (urgent 0.88 vs 0.962; severity expected 1.28 vs 1.493). A single controlled sample per model cannot measure calibration, reliability, or determinism; no repeated sampling or bulk workload was run.
+- OpenAI's wire answers include `predicate`/`choice`/`score` (and the converter recognizes `refusal` in responses); System One's wire uses `noul`/`choice`/`score` and has no refusal answer type (converter maps unsupported output to a maximally uncertain noul=0.5). Core's OpenAI Decisions converter keeps `input_tokens`/`output_tokens` and drops `total_tokens` and nested detail maps; both live schemas round-tripped through the extension lanes in unit tests.
+
+### 3.4 FIM / inline completion (exposed ONLY as opt-in lossy prototype `github_copilot--fim_chat_completions`)
 
 Source findings: `github/copilot.vim`'s `copilot-language-server` 1.408.0 and the FIM client code use:
 
 - `POST https://copilot-proxy.githubusercontent.com/v1/engines/{engineModelId}/completions` (default model `gpt-41-copilot`; legacy `gpt-4o-copilot` references exist).
 - Request body keys: `prompt` (prefix), `suffix`, `max_tokens`, `temperature`, `top_p`, `n`, `stop`, `stream`, `extra`; header `OpenAI-Intent: copilot-ghost` plus the same editor fingerprint family.
 - Client defaults seen in the language server: `DEFAULT_MAX_COMPLETION_LENGTH=500`, `DEFAULT_MAX_PROMPT_LENGTH=8192-500=7692`, `DEFAULT_NUM_SNIPPETS=4`, default stops such as `["   ", "\n```"]`. These are client defaults, not measured server limits.
-- Live probe with engine `gpt-41-copilot`, prefix/suffix and `stream: true` answered 200 with legacy completion chunks: `choices[].text`, no `model`, no `usage`, no `tool_calls`, and `finish_reason` only `stop`.
+- Live probes with engine `gpt-41-copilot` and `stream: true` answered HTTP 200 with legacy completion SSE: raw chunks each carried only `choices` with `text`/`index`/`finish_reason`, `finish_reason` `stop` at the end, and no `model`, `usage`, or `tool_calls` fields.
 - Catalog entry: `gpt-41-copilot`, type `completion`, vendor Azure OpenAI, family `gpt-4.1`, tokenizer o200k_base, supports `streaming` only, limits null, policy null.
 
-Why it is not exposed as a chat-completions-like interface:
+What the opt-in prototype does (and does not do):
 
-- **Lossy mapping:** chat messages carry roles, system instructions, tool schemas and tool results; FIM carries only a text prefix and suffix. A naive flattening loses the role/tool structure, cannot reliably preserve tool calls, and has no response fields for `tool_calls`, model identity, usage, refusal or role.
-- **Misclassification risk:** GitHub's inline-completion lane is intended for code completions in an editor. Routing generic chat through it would misrepresent the traffic and could be a terms/entitlement violation, not a clever transport choice. The local mock prototype in `/tmp/copilot-fim-prototype/fim_as_chat_mock.py` demonstrated the loss list without network calls.
-- **Recommendation:** do not implement FIM as a generic chat transport, and do not use it to bypass quotas. If a future use case is strictly editor-style code completion and the project accepts a separate non-chat lane, expose it as an explicit completion format with prompt/suffix semantics; that is outside this chat-focused shim and was not implemented.
+- The lane is separate from `github_copilot--chat_completions`, has its own host/path and `OpenAI-Intent: copilot-ghost` header, requires upstream streaming (`stream_required: true`), and never falls back automatically. Its model-list filter offers only `capabilities.type == "completion"` entries (`gpt-41-copilot`).
+- Request transform: `messages` are flattened into one `prompt` with deterministic plain-text markers (`<|system|>`, `<|user|>`, `<|assistant|>`, `<|tool ...|>`), prior tool calls become plain text, and a trailing `<|assistant|>` cue is appended. `suffix` is always `""` because Chat Completions has no cursor/suffix. The request `model` is dropped; the engine is fixed by the path. Chat-only keys (`tools`, `tool_choice`, `functions`, `function_call`, `response_format`, ...) are stripped; field names are logged, content is not.
+- Response transform: legacy `choices[].text` chunks become Chat Completions chunks with `delta.content` and passed-through `finish_reason`; the response model is the fixed engine id (`gpt-41-copilot`), because FIM echoes none. Text and finish reason are the only native information translated. No `tool_calls`, usage counts, refusal, or role channel exists; core's non-stream fold for Messages yields zero placeholder usage, not measured tokens.
+- Live lane smoke (2026-12-19, one genuine code-completion prompt): HTTP 200 `text/event-stream`, 4 raw chunks with key set only `choices`, transformed Chat Completions stream text `a - b`, finish `stop`, model `gpt-41-copilot`, no usage/tool calls; Messages fold returned `a - b`, `stop_reason: end_turn`.
+- Honest loss boundary: role isolation, system-message priority, tool execution, images, exact model echo and usage accounting are lost. The suffix is empty; flattening can confuse models that rely on role separation; output quality for chat-style prompts was not evaluated beyond this smoke.
+
+Boundary and recommendation:
+
+- This is **not** a generic chat transport. GitHub's inline-completion endpoint is intended for editor code completion; using it to disguise generic chat, evade model restrictions, or substitute for chat quotas is prohibited by this project's stated scope and may violate GitHub's terms/entitlements. Do not add automatic fallback from the native chat lane.
+- Keep it opt-in and explicitly labelled lossy; the native `github_copilot--chat_completions` lane remains the default for chat. For real FIM use, a separate explicit completion format (prefix/suffix) would be more honest than a Chat Completions shim; this prototype exists only for controlled experiments and is not recommended for production chat. No bulk testing or quota-bypass behavior was implemented.
 
 ## 4. Extension integration and recommendations
 
 Implemented in this package on 2026-12-19:
 
-- `github_copilot--chat_completions` (existing; unchanged behavior).
+- `github_copilot--chat_completions` in `llm/chat_completions/provider.yaml` (existing behavior, now beside the second llm lane).
+- `github_copilot--fim_chat_completions` in `llm/fim_chat_completions/`: separate experimental lossy opt-in FIM prototype; fixed engine `gpt-41-copilot`, empty suffix, flattened messages, text-only stream, no native tool_calls/usage/role isolation; model list offers only `completion` entries; never default and no fallback.
 - `github_copilot--embedding` at `/embeddings`, using core's `openai` embeddings format; `model_list_transform` keeps only entries whose `capabilities.type` is `embeddings`.
 - `github_copilot--systemone` at `/v1/systemone`, using core's `systemone` decisions format; `model_list_transform` keeps entries whose `supported_endpoints` includes `/v1/systemone`.
 - `github_copilot--openai_decisions` at `/v1/decisions`, using core's `openai_decisions` decisions format; `model_list_transform` keeps entries whose `supported_endpoints` includes `/v1/decisions`.
 - `quota.py` zero-entitlement handling improved to `status: "not_included"` and `used_percent: None` for a 0-of-0 non-unlimited bucket, while still reporting it as blocking/exhausted. Live-shaped unit tests added.
-- The chat lane's model list remains unfiltered (matching the previous behavior): all 47 entries are shown there. The three new lanes filter their own pickers. Operators should still pick models that are actually callable for the account; catalog presence is not entitlement.
+- The chat lane's model list remains unfiltered (matching the previous behavior): all 47 entries are shown there. The embedding, decision and FIM lanes filter their own pickers. Operators should still pick models that are actually callable for the account; catalog presence is not entitlement.
+- Bounded live probes confirmed embeddings batching/dimensions/error behavior and decision `predicate`/`choice`/`score` and `noul`/`choice`/`score` schemas. Quota snapshots before/after were unchanged; do not infer free/unlimited billing. Empirical calibration of decision probabilities was not established (one controlled sample per model).
 
 Operational caveats to keep in mind:
 
-- The quota probe has no embeddings or decisions bucket to show; its three windows are chat, completions and premium interactions only. Do not infer free or unlimited embeddings/decisions from a 200 response or from the absence of a bucket.
+- The quota probe has no embeddings or decisions bucket to show; its three windows are chat, completions and premium interactions only. Before/after snapshots around the bounded probes were identical. Do not infer free or unlimited embeddings/decisions from a 200 response or from bucket absence.
+- The FIM prototype's flattened prompt has no enforcement of prompt length; the official client default was 500 max tokens, but server limits and truncation behavior were not measured. Its live smoke used one code-completion prompt only; chat-quality claims and tool behavior are unverified.
 - The account snapshot's `premium_interactions` bucket is not included (0 of 0), not an exhausted paid pool.
 - The provider still lacks dynamic per-request headers (`X-Initiator`, `Copilot-Vision-Request`) and has not verified vision.
 - Only one individual account was probed. Business/enterprise hosts, policies, quotas and model access can differ. Model IDs and metadata change without notice.

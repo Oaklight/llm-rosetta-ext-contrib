@@ -1,0 +1,32 @@
+# GitHub Copilot — EXPERIMENTAL, LOSSY opt-in FIM lane.
+#
+# This lane is deliberately separate from `github_copilot--chat_completions`.
+# It wraps the inline code-completion (FIM) proxy as a Chat Completions
+# surface for controlled experiments, never as the default chat lane and
+# never with automatic fallback.  See README.md and RESEARCH.md for the
+# limitations: messages are flattened into one prompt (empty suffix), role
+# isolation and tool calling are lost, the upstream response has no model or
+# usage fields, streaming is text-only, and the model identity is fixed by the
+# engine path (`gpt-41-copilot`).  Do not route generic chat here to evade
+# quotas or misrepresent editor inline completion as a chat product.
+name: github_copilot--fim_chat_completions
+model_type: llm
+format: chat_completions
+display_name: GitHub Copilot (FIM prototype, lossy)
+hint_msg:
+  en: "EXPERIMENTAL, LOSSY, OPT-IN: wraps the GitHub Copilot FIM inline-completion endpoint as a Chat Completions-shaped surface (fixed engine gpt-41-copilot). Messages are flattened into one prompt with an empty suffix; there is no native tool_calls, role isolation, model echo, or usage reporting, and streaming is text-only. The native github_copilot--chat_completions lane is the default chat path; this lane never falls back and must not be used to bypass quotas or disguise generic chat as editor completion. Use only within GitHub's terms."
+  zh: "实验性、有损、需显式选择：将 GitHub Copilot FIM 行内补全端点包装为 Chat Completions 形态（固定引擎 gpt-41-copilot）。消息被扁平化为单个 prompt，suffix 为空；不支持原生 tool_calls、角色隔离、模型回显或用量统计，流式仅文本。默认聊天请使用原生 github_copilot--chat_completions 通道；本通道不会自动回退，禁止用于绕过配额或将普通聊天伪装为编辑器补全。请在 GitHub 条款范围内使用。"
+
+connection:
+  # FIM lives on a different host/path; the engine id is part of the path.
+  base_url: https://copilot-proxy.githubusercontent.com
+  default_path: /v1/engines/gpt-41-copilot/completions
+  stream_required: true
+  headers:
+    # Override the vendor manifest's conversation-panel intent (header merge).
+    openai-intent: copilot-ghost
+
+quota:
+  probe: github_copilot
+  url: https://api.github.com/copilot_internal/user
+  interval: 300

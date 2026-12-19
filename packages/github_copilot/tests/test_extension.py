@@ -25,6 +25,7 @@ def test_metadata_is_experimental_and_names_the_shim():
     assert plugin["tags"] == ["tier:subscription", "auth:device"]
     assert plugin["provides"]["shims"] == [
         "github_copilot--chat_completions",
+        "github_copilot--fim_chat_completions",
         "github_copilot--embedding",
         "github_copilot--systemone",
         "github_copilot--openai_decisions",
@@ -37,7 +38,7 @@ def test_metadata_is_experimental_and_names_the_shim():
 
 def test_leaf_declares_the_probe_and_bilingual_hint():
     leaf = yaml.safe_load(
-        (_ROOT / "llm" / "provider.yaml").read_text(encoding="utf-8")
+        (_ROOT / "llm" / "chat_completions" / "provider.yaml").read_text(encoding="utf-8")
     )
     assert leaf["name"] == SHIM
     assert leaf["model_type"] == "llm"

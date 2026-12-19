@@ -74,6 +74,10 @@ class TestTheDeclaration:
         probe = GitHubCopilotQuota()
         assert probe.match("https://api.githubcopilot.com") == USAGE_URL
         assert probe.match("https://api.business.githubcopilot.com/v1") == USAGE_URL
+        assert (
+            probe.match("https://copilot-proxy.githubusercontent.com/v1/engines/x")
+            == USAGE_URL
+        )
         assert probe.match("https://api.example.test/v1") is None
 
     def test_headers_use_the_github_token_scheme_and_editor_fingerprint(self):

@@ -1,24 +1,25 @@
 # github_copilot: native GitHub Copilot shim
 
-`github_copilot--chat_completions` serves GitHub Copilot's native model plane over the OpenAI Chat Completions wire format; `github_copilot--embedding`, `github_copilot--systemone` and `github_copilot--openai_decisions` expose the account's embedding and decision-model endpoints on the same exchange. It is an experimental, direct-HTTP llm-rosetta extension: there is no standalone proxy, no Claude/agent runtime, and no dependency on the GitHub Copilot CLI or SDK. The only imports are the Python standard library and `llm_rosetta.contracts.*`.
+`github_copilot--chat_completions` is the default native lane for GitHub Copilot's model plane over the OpenAI Chat Completions wire format; `github_copilot--embedding`, `github_copilot--systemone` and `github_copilot--openai_decisions` expose the account's embedding and decision-model endpoints on the same exchange. `github_copilot--fim_chat_completions` is a separate, experimental, **lossy opt-in prototype** that wraps the FIM inline-completion endpoint as a Chat Completions-shaped surface for controlled experiments; it is never the default and never falls back automatically. This is an experimental, direct-HTTP llm-rosetta extension: there is no standalone proxy, no Claude/agent runtime, and no dependency on the GitHub Copilot CLI or SDK. The only imports are the Python standard library and `llm_rosetta.contracts.*`.
 
 ## Status
 
-Maturity: **experimental**. The wire facts below were reverse-engineered on 2026-12-19 from the community [`ericc-ch/copilot-api`](https://github.com/ericc-ch/copilot-api) source and cross-checked against the published `@github/copilot` 1.0.129 and `@github/copilot-sdk` 1.0.34 packages (the SDK is a JSON-RPC client for the CLI; its schema and prose confirm the `/chat/completions` path and the `/copilot_internal/v2/token` response shape). The official CLI binary itself was not executed. The 63 package tests run entirely against mocked HTTP answers; minimal live device-flow, model-plane, quota and FIM probes were run on 2026-12-19 (below and in [RESEARCH.md](RESEARCH.md)).
+Maturity: **experimental**. The wire facts below were reverse-engineered on 2026-12-19 from the community [`ericc-ch/copilot-api`](https://github.com/ericc-ch/copilot-api) source and cross-checked against the published `@github/copilot` 1.0.129 and `@github/copilot-sdk` 1.0.34 packages (the SDK is a JSON-RPC client for the CLI; its schema and prose confirm the `/chat/completions` path and the `/copilot_internal/v2/token` response shape). The official CLI binary itself was not executed. The 81 package tests run entirely against mocked HTTP answers; minimal live device-flow, model-plane, embeddings, decisions, quota and FIM smoke probes were run on 2026-12-19 (below and in [RESEARCH.md](RESEARCH.md)).
 
 ## What the extension adds
 
 | File | Role |
 |:---|:---|
 | `provider.yaml` | Vendor manifest: `https://api.githubcopilot.com`, fixed editor fingerprint headers, `x-request-id`, `GITHUB_COPILOT_TOKEN` input default. |
-| `llm/provider.yaml` | The `github_copilot--chat_completions` leaf, `/models` path, and the `github_copilot` quota probe. |
+| `llm/chat_completions/provider.yaml` | The default `github_copilot--chat_completions` leaf, `/models` path, and the `github_copilot` quota probe. |
+| `llm/fim_chat_completions/provider.yaml`, `llm/fim_chat_completions/transforms.py` | The opt-in `github_copilot--fim_chat_completions` leaf (FIM host/path, `copilot-ghost` intent, `stream_required`) and its lossy request/response transforms and picker filter. |
 | `embeddings/provider.yaml`, `embeddings/transforms.py` | The `github_copilot--embedding` leaf (`openai` embeddings, `/embeddings`) and a picker filter that keeps only `capabilities.type == "embeddings"`. |
 | `decisions/systemone/provider.yaml`, `decisions/systemone/transforms.py` | The `github_copilot--systemone` leaf (`systemone`, `/v1/systemone`) and a picker filter for `/v1/systemone`. |
 | `decisions/openai_decisions/provider.yaml`, `decisions/openai_decisions/transforms.py` | The `github_copilot--openai_decisions` leaf (`openai_decisions`, `/v1/decisions`) and a picker filter for `/v1/decisions`. |
 | `auth.py` | GitHub device flow, GitHub-token-to-Copilot-token exchange, refresh deadlines, record store, and the second `"github"` credential role for the usage read. |
 | `quota.py` | Advisory allowance probe against `https://api.github.com/copilot_internal/user`. |
 
-The chat, embeddings and decision lanes share the vendor base URL, credentials and static headers; core's `chat_completions`, `openai` embedding and decision converters handle the wire bodies and the gateway handles HTTP.
+The native chat, embeddings and decision lanes share the vendor base URL, credentials and static headers; core's `chat_completions`, `openai` embedding and decision converters handle the wire bodies and the gateway handles HTTP. The FIM prototype leaf overrides the host, path, `openai-intent` header and streaming requirement, and uses its own transforms.
 
 ## Authentication and token lifecycle
 
@@ -50,7 +51,7 @@ An operator may supply an existing GitHub token with Copilot access as the provi
 
 `GET https://api.githubcopilot.com/models` with the Copilot bearer token returns the account's listing (`{data: [{id, name, vendor, capabilities: {family, limits, supports, tokenizer, type}, model_picker_enabled, preview, policy, version, ...}]}`). The gateway's admin model-fetch path uses `connection.models_path` directly, so the model roster follows the signed-in plan/organisation instead of a static list. Availability and the exact models differ by plan and can change.
 
-The three new lanes each declare a `model_list_transform` that slices this same catalog: the embedding picker keeps `capabilities.type == "embeddings"`, and each decision picker keeps entries whose `supported_endpoints` names that lane's path (`/v1/decisions` or `/v1/systemone`). The chat lane keeps all entries (matching `copilot-api`'s model route and the earlier behavior). No `model_limits` are declared because no field was verified as authoritative. On the 2026-12-19 live check the endpoint answered HTTP 200 with 47 entries: 41 chat, 3 embeddings, 2 decisions and 1 completion; `model_picker_enabled` was `false` for all 47. The full sanitized catalog table and listing-vs-callable analysis are in [RESEARCH.md](RESEARCH.md).
+The embedding, decision and FIM-prototype lanes each declare a `model_list_transform` that slices this same catalog: the embedding picker keeps `capabilities.type == "embeddings"`, the two decision pickers keep entries whose `supported_endpoints` names their lane path (`/v1/decisions` or `/v1/systemone`), and the FIM prototype keeps only `capabilities.type == "completion"` (`gpt-41-copilot`). The default chat lane keeps all entries (matching `copilot-api`'s model route and the earlier behavior). No `model_limits` are declared because no field was verified as authoritative. On the 2026-12-19 live check the endpoint answered HTTP 200 with 47 entries: 41 chat, 3 embeddings, 2 decisions and 1 completion; `model_picker_enabled` was `false` for all 47. The full sanitized catalog table and listing-vs-callable analysis are in [RESEARCH.md](RESEARCH.md).
 
 ## Request headers
 
@@ -74,15 +75,27 @@ Static fingerprint headers (from `copilot-api` 0.26.7):
 
 The Copilot model plane accepts the standard OpenAI Chat Completions body (`messages`, `tools`, `tool_choice`, `stream`, etc.) and answers plain JSON or `text/event-stream` with `data: {...}` chunks ending in `[DONE]`. The core `chat_completions` converter and gateway transport handle both; the package adds no body transforms and tests a `messages -> chat_completions` request with tool definitions and a streamed `tool_calls` delta sequence. Tool result replay (`role: "tool"`, `tool_call_id`) is likewise the standard Chat Completions shape.
 
-The embedding lane sends `POST /embeddings` and relies on core's `openai` embedding converter, which normalizes a string `input` to a list (the live endpoint refused a string input with HTTP 400 `text/plain` and accepted an array) and fills the missing top-level `object`/`model` fields in the response envelope. The OpenAI Decisions lane sends `POST /v1/decisions` with the `openai_decisions` format; the System One lane sends `POST /v1/systemone` with the `systemone` format. Both decision responses are probabilistic typed answers, not chat completions; streaming and tool-call behavior on decision/embedding endpoints was not probed.
+The embedding lane sends `POST /embeddings` and relies on core's `openai` embedding converter, which normalizes a string `input` to a list (the live endpoint refused a string input and an empty list with HTTP 400 `text/plain` `Bad Request`) and fills the missing top-level `object`/`model` fields in the response envelope. A live batch of two short inputs returned two vectors in input order with default dimension 1536, `usage.prompt_tokens: 5`; a `dimensions: 16` request returned 16 dimensions; input whitespace was not normalized (the vectors differed). The OpenAI Decisions lane sends `POST /v1/decisions` with the `openai_decisions` format; the System One lane sends `POST /v1/systemone` with the `systemone` format. Both decision responses are probabilistic typed answers, not chat completions; `predicate`/`choice`/`score` and `noul`/`choice`/`score` answered live on 2026-12-19, while streaming and tool-call behavior on decision/embedding endpoints was not probed. Details and sanitized numbers are in [RESEARCH.md](RESEARCH.md).
 
-FIM/inline completion (`copilot-proxy.githubusercontent.com/v1/engines/{engine}/completions`, legacy `choices[].text` SSE) is **not** exposed as a chat lane: it is a code-completion endpoint with no messages, tools, model, usage or tool-call fields, and routing generic chat through it would be lossy and misclassify traffic. The sanitized endpoint/format findings and local lossiness prototype are recorded in [RESEARCH.md](RESEARCH.md).
+### FIM prototype lane (`github_copilot--fim_chat_completions`) — lossy, opt-in, experimental
+
+This lane is **not** the chat lane and never falls back automatically. It exists for controlled experiments with the Copilot FIM endpoint and is deliberately labelled lossy:
+
+- Request mapping: `messages` are flattened into one `prompt` using plain-text `role` markers (`<|system|>`, `<|user|>`, `<|assistant|>`, `<|tool ...|>`), prior tool calls become plain text, and a final `<|assistant|>` cue is appended. `suffix` is always the empty string (chat has no cursor/suffix).
+- The native chat `model` is not forwarded. The upstream engine is fixed by the lane path (`gpt-41-copilot`); the response model is the fixed engine id, not the client's requested model. The lane's model list offers only catalog `completion` entries.
+- `tools`, `tool_choice`, `functions`, `function_call`, `response_format` and other chat-only fields are removed; the dropped field names are logged (never content). The response can never carry native `tool_calls`; only text deltas and `finish_reason` pass through.
+- Role isolation, system-priority semantics, tool execution and image input are not preserved; images are replaced by an explicit `[image omitted: FIM prototype is text-only]` marker.
+- The FIM response carries no usage or model fields. The transform does not invent token counts or echo usage; streaming exposes text and finish reason only. The `stream_required` fold for a non-stream client carries core's zero placeholders, not measured usage.
+- Upstream streaming is required (`stream_required: true`, `stream: true`); raw legacy `choices[].text` chunks are mapped to Chat Completions chunks, and both streaming and non-streaming client views are tested.
+- `max_tokens` maps from `max_completion_tokens`/`max_tokens`, defaulting to 500 (the official language server's client default) when omitted; `temperature`, `top_p`, `n`, `stop` pass through when present.
+
+Use the native `github_copilot--chat_completions` lane for normal chat and code assistance. Do **not** use this prototype to disguise generic chat as editor inline completion, to route around model restrictions, or to exploit a completion entitlement in place of chat quotas. The sanitized endpoint/format findings and the boundary analysis are in [RESEARCH.md](RESEARCH.md).
 
 ## Allowance / quota probe
 
 `GET https://api.github.com/copilot_internal/user` is authenticated with the GitHub token (`Authorization: token <github>`), not the Copilot token; the Copilot token is refused there. `quota.py` therefore declares `credential_role = "github"`. The gateway asks `auth.py` for that role and marks the reading **advisory**: it is displayed on the panel and never demotes a model credential. The probe maps `quota_snapshots.chat`, `quota_snapshots.completions` and `quota_snapshots.premium_interactions` to `QuotaWindow`s, derives used share from `percent_remaining` (or `entitlement`/`remaining` as a fallback), treats `unlimited` as not exhausted, attaches `quota_reset_date` when it parses, and reports `copilot_plan` (falling back to `access_type_sku`) as the plan. A zero-entitlement bucket that is not unlimited (observed live for `premium_interactions` on `free_limited_copilot`) is reported as `status: "not_included"` with `used_percent: None` and stays blocking/exhausted, rather than as 100% used. The probe is polled every 300 s. In-band classification is limited to HTTP 429 and 403 bodies whose wording explicitly says rate limit / too many requests; authorization 403s are not demoted.
 
-The 2026-12-19 live snapshot reported `copilot_plan: individual`, `access_type_sku: free_limited_copilot`, reset `2027-01-01`, and exactly three buckets: chat 200/200, completions 2000/1999, premium_interactions 0/0 not unlimited. **No separate embeddings or decisions quota bucket exists in this snapshot**; 200 responses from those probes do not prove they are free or unlimited. Details are in [RESEARCH.md](RESEARCH.md).
+The 2026-12-19 live snapshot reported `copilot_plan: individual`, `access_type_sku: free_limited_copilot`, reset `2027-01-01`, and exactly three buckets: chat 200/200, completions 2000/1999, premium_interactions 0/0 not unlimited. **No separate embeddings or decisions quota bucket exists in this snapshot**; 200 responses from those probes do not prove they are free or unlimited. A before/after snapshot around the bounded embeddings and decisions probes was identical (all bucket numbers unchanged), so either those calls do not meter against these three buckets or the snapshot is delayed/does not expose their billing; the billing warning still applies and this is not evidence of free use. Details are in [RESEARCH.md](RESEARCH.md).
 
 ## Errors
 
@@ -93,14 +106,14 @@ The extension does not proxy model traffic itself. Model-plane errors (for examp
 * This is **not** a supported GitHub API. It reproduces wire behavior observed in a third-party reverse-engineered project (`copilot-api`) and in the official CLI's network surface. GitHub can change endpoints, headers, token lifetimes or the model schema at any time.
 * Use only with your own GitHub Copilot subscription and within GitHub's [Acceptable Use Policies](https://docs.github.com/site-policy/acceptable-use-policies/github-acceptable-use-policies) and [GitHub Copilot terms](https://docs.github.com/site-policy/github-terms/github-terms-for-additional-products-and-features#github-copilot). `copilot-api`'s own README warns that excessive automated or scripted use (including rapid or bulk requests) may trigger GitHub abuse detection, a Security warning, or temporary suspension of Copilot access.
 * This shim does **not** implement rate-limit evasion, retry amplification or bulk traffic. Keep request rates normal and human-paced.
-* FIM/inline completion is deliberately **not** routed through this shim's chat or other lanes. Treating inline code completion as generic chat, or using a completion entitlement to bypass chat/model limits, is outside the supported use described here and was not implemented. The FIM endpoint/format was inspected only to document the boundary.
-* The quota snapshot has no embeddings or decisions bucket; do not infer free or unlimited use from a 200 response or from bucket absence. Embeddings and decisions use the same Copilot account token and are subject to GitHub's billing/terms.
+* The FIM prototype lane (`github_copilot--fim_chat_completions`) exists only as an explicit, lossy, experimental opt-in shim; it is not the default chat lane and does not fall back automatically. Do not use it to disguise generic chat as editor inline completion, to evade model restrictions, or to use a completion entitlement in place of chat quotas. The live smoke used a code-completion prompt, not generic chat. Use the native `github_copilot--chat_completions` lane for normal chat.
+* The quota snapshot has no embeddings or decisions bucket and was unchanged before/after the bounded probes; do not infer free or unlimited use from a 200 response or from bucket absence. Embeddings and decisions use the same Copilot account token and are subject to GitHub's billing/terms and the usage-based billing warning attached to the catalog.
 * Prompts sent through the lane go to GitHub Copilot under GitHub's terms and privacy policy; this repository adds no logging of prompt bodies or tokens, but the gateway's own request logging behavior is separate.
 * No tokens, device codes or account records exist in this repository or in tests; tests use fake values and a fake HTTP transport.
 
 ## Configuration
 
-The shim defaults to the individual Copilot host `https://api.githubcopilot.com`. A business or enterprise plan may need the matching host (`https://api.business.githubcopilot.com` or `https://api.enterprise.githubcopilot.com`) set as the provider's `base_url`; `copilot-api` selects this from an account-type flag, which this extension does not infer. The model-plane URL template is `{base_url}` plus the lane's `default_path`: `/chat/completions` for chat, `/embeddings` for embeddings, `/v1/decisions` for OpenAI Decisions and `/v1/systemone` for System One; the listing is `connection.models_path`.
+The native lanes default to the individual Copilot host `https://api.githubcopilot.com`. A business or enterprise plan may need the matching host (`https://api.business.githubcopilot.com` or `https://api.enterprise.githubcopilot.com`) set as the provider's `base_url`; `copilot-api` selects this from an account-type flag, which this extension does not infer. The model-plane URL template is `{base_url}` plus the lane's `default_path`: `/chat/completions` for chat, `/embeddings` for embeddings, `/v1/decisions` for OpenAI Decisions and `/v1/systemone` for System One; the listing is `connection.models_path`. The FIM prototype leaf overrides `base_url` to `https://copilot-proxy.githubusercontent.com` and `default_path` to `/v1/engines/gpt-41-copilot/completions`; configure it only as a separate opt-in provider.
 
 ```jsonc
 {
@@ -117,12 +130,17 @@ The shim defaults to the individual Copilot host `https://api.githubcopilot.com`
     "copilot_decisions": {
       "type": "github_copilot--systemone"
       // or "github_copilot--openai_decisions" for /v1/decisions
+    },
+    "copilot_fim_experiment": {
+      "type": "github_copilot--fim_chat_completions"
+      // separate, lossy, opt-in; never configured as the default chat provider
     }
   },
   "models": {
     "gpt-4.1": { "provider": "copilot" },
     "text-embedding-3-small": { "provider": "copilot_embeddings" },
-    "microsoft-decision-1-1": { "provider": "copilot_decisions" }
+    "microsoft-decision-1-1": { "provider": "copilot_decisions" },
+    "gpt-41-copilot": { "provider": "copilot_fim_experiment" }
   }
 }
 ```
@@ -144,7 +162,11 @@ All requests used the shim's provider manifest headers, the exchanged Copilot be
 | Quota snapshot | `GET https://api.github.com/copilot_internal/user` with the GitHub token: HTTP 200; `copilot_plan: individual`, `access_type_sku: free_limited_copilot`, `quota_reset_date: 2027-01-01`; buckets chat 200/200 (100%), completions 2000/1999 (99.9%), premium_interactions 0/0 (`unlimited: false`). No embeddings or decisions buckets. The improved parser reports premium_interactions as `not_included`, used `None`, exhausted `true`. |
 | Embeddings probe | String `input` for `text-embedding-3-small`: HTTP 400 `text/plain` `Bad Request`. Array `input: ["hello world"]` with `dimensions: 64` for `text-embedding-3-small` and `text-embedding-3-small-inference`: HTTP 200, keys `data`/`usage`, one 64-dim vector, usage `prompt 2 / total 2`. |
 | Decisions probes | `POST /v1/decisions` with `gpt-6-luna-decisions`: HTTP 200, response model `gpt-6-luna`, predicate/choice answers, usage `input 264 / total 264`. `POST /v1/systemone` with `microsoft-decision-1-1`: HTTP 200, response model `microsoft-decision-1.1`, `noul` 0.995864 and choice dept `billing` 0.75349, usage `input 80 / output 2`. |
-| FIM probe (not exposed) | `POST copilot-proxy.githubusercontent.com/v1/engines/gpt-41-copilot/completions` with `OpenAI-Intent: copilot-ghost`: HTTP 200 `text/event-stream`, 5 `data:` lines ending `[DONE]`, 4 chunks, text `a - b`; no model, usage or tool calls. Kept out of the chat lane; see [RESEARCH.md](RESEARCH.md). |
+| Deep embeddings probes | Batch `["hello world", " hello world "]`: HTTP 200, 2 vectors, indices `[0,1]`, default dim 1536, `usage.prompt_tokens 5`, norms ~1.000302/~1.000163, cosine 0.807824 and max abs diff 0.091461 (input whitespace not normalized). `dimensions: 16`: HTTP 200, dim 16, norm ~1.000184. Empty list `[]`: HTTP 400 `text/plain` `Bad Request`. |
+| Deep decisions probes | Controlled set (`predicate`/`choice`/`score` and `noul`/`choice`/`score`): `gpt-6-luna-decisions` HTTP 200, model `gpt-6-luna`, urgent 0.88, dept billing 1.0 (confidence 1.0), severity score 1.28 (Low 0, Medium 0.72, High 0.28; confidence 0.58), usage input 384/output 0. `microsoft-decision-1-1` HTTP 200, model `microsoft-decision-1.1`, urgent noul 0.962366, dept billing 0.999126 (confidence 0.998252), severity score 1.492890 (Low 0.022694, Medium 0.461721, High 0.515584; confidence 0.273377), usage input 95/output 3. |
+| Quota before/after | Snapshots before and after the bounded embeddings/decisions probes were identical: chat 200/200, completions 2000/1999, premium_interactions 0/0 not unlimited; reset `2027-01-01`. No bucket changed; this is not evidence of free or unlimited use. |
+| FIM prototype smoke | One genuine code-completion prompt through the opt-in FIM lane (`github_copilot--fim_chat_completions`) using a real `ConversionPipeline` request: `POST .../v1/engines/gpt-41-copilot/completions` with `OpenAI-Intent: copilot-ghost` answered HTTP 200 `text/event-stream`; raw chunks carried only `choices` (4 chunks, finish `stop`, no model/usage); Chat Completions stream view emitted text `a - b`, model `gpt-41-copilot`, finish `stop`, no tool calls or usage; Messages fold view returned text `a - b`, model `gpt-41-copilot`, `stop_reason: end_turn`, with zero placeholder usage only. |
+| FIM boundary probe (earlier) | `POST copilot-proxy.githubusercontent.com/v1/engines/gpt-41-copilot/completions` with `OpenAI-Intent: copilot-ghost`: HTTP 200 `text/event-stream`, 5 `data:` lines ending `[DONE]`, 4 chunks, text `a - b`; no model, usage or tool calls. Kept out of the native chat lane; see [RESEARCH.md](RESEARCH.md). |
 
 Observed caveats from this run:
 
@@ -155,7 +177,7 @@ Observed caveats from this run:
 
 ## Verified tests
 
-`python -m pytest packages/github_copilot -q`: 63 passed. Coverage includes mocked device start/poll/slow_down/expiry/denial, secret scrubbing, token exchange and refresh timing, the `consumes_key` path without disk writes, record permissions and per-provider isolation, install validation, quota parsing (including the live-shaped zero-entitlement `not_included` bucket) and advisory role wiring, shim registration/headers for all four lanes, model-list filters, embedding and decision converter round-trips with live-shaped bodies, a tool-definition request conversion, and a streamed tool-call delta sequence. The separate live smoke results are recorded above; the package tests themselves make no network calls.
+`python -m pytest packages/github_copilot -q`: 81 passed. Coverage includes mocked device start/poll/slow_down/expiry/denial, secret scrubbing, token exchange and refresh timing, the `consumes_key` path without disk writes, record permissions and per-provider isolation, install validation, quota parsing (including the live-shaped zero-entitlement `not_included` bucket and the FIM host match) and advisory role wiring, shim registration/headers for all five lanes, model-list filters, message flattening/request mapping/streaming and folded responses for the FIM prototype, embedding batch and decision score/noul converter round-trips with live-shaped bodies, a tool-definition request conversion, and a streamed tool-call delta sequence. The separate live smoke results are recorded above; the package tests themselves make no network calls.
 
 ## Development
 

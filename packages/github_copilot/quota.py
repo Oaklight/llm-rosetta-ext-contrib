@@ -135,6 +135,8 @@ class GitHubCopilotQuota:
         host = (urlparse(base_url or "").hostname or "").lower()
         if host == "githubcopilot.com" or host.endswith(".githubcopilot.com"):
             return USAGE_URL
+        if host == "copilot-proxy.githubusercontent.com":
+            return USAGE_URL
         return None
 
     def headers(self, key: str) -> dict[str, str]:
