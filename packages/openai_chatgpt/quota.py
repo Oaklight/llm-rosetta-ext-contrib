@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
@@ -40,6 +41,13 @@ def _jwt_claims(token: str) -> dict[str, Any]:
     except (ValueError, json.JSONDecodeError):
         return {}
     return claims if isinstance(claims, dict) else {}
+
+
+def _number(value: Any) -> float | None:
+    """Return a finite JSON number, or ``None`` for a bool, string or non-finite."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
 
 
 class OpenAICodexProbe:
@@ -118,26 +126,28 @@ class OpenAICodexProbe:
     def _window(entry: dict[str, Any]) -> QuotaWindow:
         from llm_rosetta.contracts.quota import QuotaWindow
 
-        span = entry.get("limit_window_seconds")
-        span_seconds = int(span) if isinstance(span, (int, float)) and span else None
+        span = _number(entry.get("limit_window_seconds"))
+        span_seconds = int(span) if span else None
         name = "Allowance"
         if span_seconds:
             if span_seconds % 86400 == 0:
                 name = f"{span_seconds // 86400} days"
             elif span_seconds % 3600 == 0:
                 name = f"{span_seconds // 3600} hours"
-        used = entry.get("used_percent")
+        used = _number(entry.get("used_percent"))
         resets_at = None
-        reset_at = entry.get("reset_at")
-        if isinstance(reset_at, (int, float)) and reset_at > 0:
-            resets_at = datetime.fromtimestamp(reset_at, timezone.utc)
-        elif isinstance(entry.get("reset_after_seconds"), (int, float)):
-            resets_at = datetime.now(timezone.utc) + timedelta(
-                seconds=float(entry["reset_after_seconds"])
-            )
+        reset_at = _number(entry.get("reset_at"))
+        reset_after = _number(entry.get("reset_after_seconds"))
+        try:
+            if reset_at and reset_at > 0:
+                resets_at = datetime.fromtimestamp(reset_at, timezone.utc)
+            elif reset_after is not None:
+                resets_at = datetime.now(timezone.utc) + timedelta(seconds=reset_after)
+        except (OverflowError, OSError, ValueError):
+            resets_at = None
         return QuotaWindow(
             name=name,
-            used_percent=float(used) if isinstance(used, (int, float)) else None,
+            used_percent=used,
             span_seconds=span_seconds,
             resets_at=resets_at,
             status="" if entry.get("allowed", True) else "rate-limited",
