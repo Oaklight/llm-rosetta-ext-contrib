@@ -1,0 +1,36 @@
+# DigitalOcean Serverless Inference: Responses lane.
+#
+# Measured 2026-12-20 (model access key): POST /v1/responses answers 200 in
+# the OpenAI Responses shape.  Non-stream and SSE stream both work; the
+# stream carries the standard event sequence (response.created,
+# response.output_item.added, response.output_text.delta,
+# response.completed).  Reasoning models emit a ``reasoning`` output item
+# with ``reasoning_text`` content; usage nests under ``usage`` with
+# ``output_tokens_details.reasoning_tokens``.
+#
+# Tools: function tools REQUIRE an explicit ``strict`` boolean — omitting it
+# is a 400 (``function.strict Input should be a valid boolean``).  With
+# ``strict: false`` a tool call round trips (function_call ->
+# function_call_output).  Call ids are 9 characters, same as chat.
+#
+# Error envelope differs from chat completions:
+# ``{"error": {"code", "message", "param", "type"}}`` (400/403/404).
+# A 403 "this model is not available for your subscription tier" is per
+# model, not account-wide.  Reasoning is requested with
+# ``reasoning: {"effort": ...}`` (accepted with 200; effect not verified).
+# No usage or balance endpoint exists for a model access key, so quota is
+# in-band only (a 429 demotes the credential for 60s).
+name: digitalocean--open_responses
+model_type: llm
+format: open_responses
+display_name: DigitalOcean Serverless Inference (Responses)
+
+# The base_url template for this format is {base_url}/responses; the group
+# base_url (.../v1) yields .../v1/responses.  Discovery uses the same
+# /models listing as the chat lane.
+connection:
+  models_path: /models
+
+quota:
+  probe: digitalocean
+  in_band: true

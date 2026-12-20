@@ -10,8 +10,10 @@ requires:
 provides:
   shims:
     - digitalocean--chat_completions
+    - digitalocean--open_responses
+    - digitalocean--messages
     - digitalocean--embedding
     - digitalocean--rerank
 summary:
-  en: OpenAI-compatible Chat Completions, embeddings and rerank lanes for DigitalOcean Serverless Inference, signed with a model access key.
-  zh: DigitalOcean Serverless Inference 的 OpenAI 兼容 Chat Completions、embeddings 与 rerank 通道,使用 model access key 认证。
+  en: OpenAI-compatible Chat Completions, Responses and Anthropic Messages lanes plus embeddings and rerank for DigitalOcean Serverless Inference, signed with a model access key.
+  zh: DigitalOcean Serverless Inference 的 OpenAI 兼容 Chat Completions、Responses 与 Anthropic Messages 通道,以及 embeddings 与 rerank,使用 model access key 认证。

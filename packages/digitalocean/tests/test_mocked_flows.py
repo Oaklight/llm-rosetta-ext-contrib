@@ -255,3 +255,166 @@ def test_rerank_model_list_transform(_registered):
     ids, upstream = transform(MODELS_PAYLOAD["data"])
     assert ids == ["bge-reranker-v2-m3"]
     assert upstream == {}
+
+# --- open_responses lane ------------------------------------------------------
+
+OPEN_RESPONSES = "digitalocean--open_responses"
+MESSAGES = "digitalocean--messages"
+
+
+@pytest.fixture()
+def responses_conv():
+    return get_converter_for_provider("open_responses")
+
+
+@pytest.fixture()
+def messages_conv():
+    return get_converter_for_provider("messages")
+
+
+def test_open_responses_model_list_transform(_registered):
+    transform = get_model_list_transform(OPEN_RESPONSES)
+    assert transform is not None
+    ids, upstream = transform(MODELS_PAYLOAD["data"])
+    assert ids == ["deepseek-v4.1-flash", "router:general"]
+    assert upstream == {}
+
+
+def test_messages_model_list_transform(_registered):
+    transform = get_model_list_transform(MESSAGES)
+    assert transform is not None
+    ids, upstream = transform(MODELS_PAYLOAD["data"])
+    assert ids == ["deepseek-v4.1-flash", "router:general"]
+    assert upstream == {}
+
+
+def test_open_responses_response_with_reasoning(_registered, responses_conv):
+    # Shape observed live 2026-12-20 (deepseek-v4.1-flash).
+    resp = {
+        "id": "resp_probe",
+        "object": "response",
+        "status": "completed",
+        "model": "deepseek-v4.1-flash",
+        "output": [
+            {
+                "type": "reasoning",
+                "id": "rs_1",
+                "status": "completed",
+                "content": [{"type": "reasoning_text", "text": "17+25=42."}],
+            },
+            {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [
+                    {"type": "output_text", "text": "42", "annotations": []}
+                ],
+            },
+        ],
+        "usage": {
+            "input_tokens": 43,
+            "output_tokens": 20,
+            "input_tokens_details": {"cached_tokens": 0},
+            "output_tokens_details": {"reasoning_tokens": 17},
+            "total_tokens": 63,
+        },
+    }
+    ir = responses_conv.response_from_provider(resp)
+    parts = ir["choices"][0]["message"]["content"]
+    assert parts[0]["type"] == "reasoning"
+    # The responses converter keeps the raw reasoning items in
+    # provider_metadata and stringifies them into `reasoning`.
+    assert parts[0]["provider_metadata"]["responses_reasoning_content"][0]["text"] == "17+25=42."
+    assert parts[1]["type"] == "text"
+    assert parts[1]["text"] == "42"
+
+
+def test_open_responses_function_call_output_round_trip(_registered, responses_conv):
+    # The live tool round trip: function_call -> function_call_output.
+    resp = {
+        "id": "resp_tool",
+        "object": "response",
+        "status": "completed",
+        "model": "mistral-3-14B",
+        "output": [
+            {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "w8MeE2B4s",
+                "name": "get_weather",
+                "arguments": json.dumps({"city": "Lisbon"}),
+                "status": "completed",
+            }
+        ],
+        "usage": {"input_tokens": 30, "output_tokens": 12, "total_tokens": 42},
+    }
+    ir = responses_conv.response_from_provider(resp)
+    parts = ir["choices"][0]["message"]["content"]
+    call = parts[0]
+    assert call["tool_name"] == "get_weather"
+    assert call["tool_input"] == {"city": "Lisbon"}
+    assert ir["choices"][0]["finish_reason"] == {"reason": "tool_calls"}
+
+
+# --- messages lane ------------------------------------------------------------
+
+
+def test_messages_response_with_thinking(_registered, messages_conv):
+    # Shape observed live 2026-12-20 (deepseek-v4.1-flash); the thinking
+    # block carries no signature.
+    resp = {
+        "id": "chatcmpl-probe",
+        "model": "deepseek-v4.1-flash",
+        "role": "assistant",
+        "type": "message",
+        "stop_reason": "end_turn",
+        "stop_sequence": None,
+        "content": [
+            {"type": "thinking", "thinking": "17+25=42."},
+            {"type": "text", "text": "42"},
+        ],
+        "usage": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "input_tokens": 41,
+            "output_tokens": 20,
+        },
+    }
+    ir = messages_conv.response_from_provider(resp)
+    parts = ir["choices"][0]["message"]["content"]
+    assert parts[0] == {"type": "reasoning", "reasoning": "17+25=42."}
+    assert parts[1]["type"] == "text"
+    assert parts[1]["text"] == "42"
+    assert ir["choices"][0]["finish_reason"] == {"reason": "stop"}
+
+
+def test_messages_tool_use_response(_registered, messages_conv):
+    # Shape observed live 2026-12-20 (mistral-3-14B).
+    resp = {
+        "id": "chatcmpl-probe",
+        "model": "mistral-3-14B",
+        "role": "assistant",
+        "type": "message",
+        "stop_reason": "tool_use",
+        "stop_sequence": None,
+        "content": [
+            {
+                "type": "tool_use",
+                "id": "yKD2bE0CH",
+                "name": "get_weather",
+                "input": {"city": "Lisbon"},
+            }
+        ],
+        "usage": {
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 64,
+            "input_tokens": 10,
+            "output_tokens": 14,
+        },
+    }
+    ir = messages_conv.response_from_provider(resp)
+    call = ir["choices"][0]["message"]["content"][0]
+    assert (call["tool_call_id"], call["tool_name"]) == ("yKD2bE0CH", "get_weather")
+    assert call["tool_input"] == {"city": "Lisbon"}
+    assert ir["choices"][0]["finish_reason"] == {"reason": "tool_calls"}

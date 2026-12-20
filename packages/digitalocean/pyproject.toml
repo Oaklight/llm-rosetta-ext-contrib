@@ -21,7 +21,11 @@ package-dir = { "llm_rosetta_ext.digitalocean" = "." }
 packages = ["llm_rosetta_ext.digitalocean"]
 
 [tool.setuptools.package-data]
-"llm_rosetta_ext.digitalocean" = ["llm/provider.yaml", "llm/quota.py", "llm/transforms.py", "embeddings/provider.yaml", "embeddings/transforms.py", "rerank/provider.yaml", "rerank/transforms.py", "plugin.yaml", "provider.yaml"]
+"llm_rosetta_ext.digitalocean" = ["llm/chat_completions/provider.yaml", "llm/chat_completions/transforms.py",
+    "llm/open_responses/provider.yaml", "llm/open_responses/transforms.py",
+    "llm/messages/provider.yaml", "llm/messages/transforms.py",
+    "quota.py",
+    "embeddings/provider.yaml", "embeddings/transforms.py", "rerank/provider.yaml", "rerank/transforms.py", "plugin.yaml", "provider.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
