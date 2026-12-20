@@ -27,4 +27,4 @@ def test_registers_the_chat_lane(_registered):
 def test_the_vendor_declares_its_label_and_no_group(_registered):
     shim = get_shim("modelscope--chat_completions")
     assert shim.group is None and shim.group_label == "ModelScope"
-    assert shim.display_name is None
+    assert shim.display_name == "chat_completions"
