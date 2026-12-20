@@ -1,4 +1,5 @@
 # Vendor manifest: the defaults every llm7 shim shares.
 # A leaf inherits every field here and may override any of them.
 group_label: LLM7.io
+logo: https://cdn.jsdelivr.net/gh/Oaklight/llm-rosetta-ext-contrib@main/packages/llm7/assets/llm7.png
 connection: {}

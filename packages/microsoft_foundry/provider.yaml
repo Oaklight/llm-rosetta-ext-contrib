@@ -2,6 +2,7 @@
 # A leaf inherits every field here and may override any of them.
 group: microsoft_foundry
 group_label: Microsoft Foundry
+logo: https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/azureai-color.svg
 
 connection:
   api_key_env: AZURE_OPENAI_API_KEY
