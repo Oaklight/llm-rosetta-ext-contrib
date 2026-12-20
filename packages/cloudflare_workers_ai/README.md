@@ -15,6 +15,36 @@ Two credentials are needed:
 - an API token with `Workers AI - Read` and `Workers AI - Edit` (the shim reads `CLOUDFLARE_API_TOKEN`, or the provider's `api_key`);
 - the account id, declared as the `account_id` form field.
 
+### Get the API token and account id
+
+Steps from the Workers AI REST API guide (read 2026-12-20):
+
+1. In the Cloudflare dashboard, open the **Workers AI** page: <https://dash.cloudflare.com/?to=/:account/ai/workers-ai>.
+2. Select **Use REST API**.
+3. Under the token step, select **Create a Workers AI API Token**, review the prefilled permissions, select **Create API Token**, then **Copy API Token**. Save the value; the token stays listed under **My Profile > API Tokens** (per the guide), where it can be managed.
+4. Under **Get Account ID**, copy the **Account ID**.
+
+To build the token by hand instead of using the template (My Profile > API Tokens > Create Token > Create Custom Token), grant it `Workers AI - Read` and `Workers AI - Edit` on the account. Name it after its use, for example `llm-rosetta-ext`, so it can be revoked without guessing.
+
+Put the values in the gateway environment, never in a file inside this extension:
+
+```
+CLOUDFLARE_API_TOKEN=<the token>
+CLOUDFLARE_ACCOUNT_ID=<the account id>
+```
+
+The gateway reads `CLOUDFLARE_API_TOKEN` only. `CLOUDFLARE_ACCOUNT_ID` is not read by the gateway; use it to build the provider's `base_url` (below).
+
+To check the pair before configuring the gateway, run this with both variables set (it prints the model list status, not the token):
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' \
+  -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+  "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/ai/models/search?per_page=1"
+```
+
+`200` means the token and account id match. Any other status means the pair or the token permissions need a second look; the response body carries Cloudflare's error code (see the Workers AI errors page).
+
 The account id is part of the URL, and the gateway does not expand placeholders in `base_url`. The shim ships `https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1`; set the provider's `base_url` with your real account id.
 
 ## What the docs say (read 2026-12-20, not probed live)
