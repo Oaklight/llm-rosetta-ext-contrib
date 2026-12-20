@@ -1,0 +1,14 @@
+# One manifest per extension folder; the schema is contracts/extension_manifest.schema.json.
+id: microsoft_foundry
+name: "Microsoft Foundry"
+version: 0.1.0
+maturity: experimental
+tags: ["tier:paid"]
+requires:
+  surface: 1
+  ir: 1
+provides:
+  shims: [microsoft_foundry--chat_completions]
+summary:
+  en: "Microsoft Foundry / Azure OpenAI v1 Chat Completions with api-key auth; the base URL is your resource."
+  zh: "Microsoft Foundry / Azure OpenAI v1 Chat Completions,使用 api-key 认证;Base URL 为你自己的资源地址。"
