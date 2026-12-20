@@ -2,12 +2,16 @@
 id: digitalocean
 name: "DigitalOcean Serverless Inference"
 version: 0.1.0
-maturity: experimental
+maturity: beta
+tags: ["tier:paid"]
 requires:
   surface: 1
   ir: 1
 provides:
-  shims: [digitalocean--chat_completions]
+  shims:
+    - digitalocean--chat_completions
+    - digitalocean--embedding
+    - digitalocean--rerank
 summary:
-  en: OpenAI-compatible Chat Completions lane for DigitalOcean Serverless Inference, signed with a model access key.
-  zh: DigitalOcean Serverless Inference 的 OpenAI 兼容 Chat Completions 通道,使用 model access key 认证。
+  en: OpenAI-compatible Chat Completions, embeddings and rerank lanes for DigitalOcean Serverless Inference, signed with a model access key.
+  zh: DigitalOcean Serverless Inference 的 OpenAI 兼容 Chat Completions、embeddings 与 rerank 通道,使用 model access key 认证。

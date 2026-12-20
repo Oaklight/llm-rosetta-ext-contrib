@@ -1,0 +1,16 @@
+# DigitalOcean Serverless Inference: embeddings lane.
+#
+# Measured 2026-12-20 (model access key): POST /v1/embeddings answers 200 in
+# the OpenAI shape (``data[].embedding`` float list, ``usage`` with
+# prompt/total tokens).  A plain string ``input`` is accepted as well as a
+# list.  ``dimensions`` is accepted but ignored (the returned vector keeps the
+# model's native length), so it is not declared.  The catalogue carries no
+# type field; the transform keeps the ids that answered 200 in the probe.
+name: digitalocean--embedding
+model_type: embeddings
+format: openai
+display_name: DigitalOcean Serverless Inference (embeddings)
+
+connection:
+  base_url: https://inference.do-ai.run/v1
+  default_path: /embeddings

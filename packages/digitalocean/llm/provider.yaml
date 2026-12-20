@@ -1,15 +1,18 @@
 # DigitalOcean Serverless Inference: Chat Completions lane.
 #
-# Read from the official docs (docs.digitalocean.com/products/inference,
-# checked 2026-12-19): base URL https://inference.do-ai.run, GET /v1/models
-# lists the models, POST /v1/chat/completions answers chat, SSE streaming and
-# tool calls.  Auth is ``Authorization: Bearer <model access key>``; a full
-# access personal access token is also accepted, but the docs advise a model
-# access key for applications.  Reasoning is requested with
-# ``reasoning_effort`` and returned on ``reasoning_content``, which the
-# Chat Completions converter already reads.  Errors are
-# ``{"id": ..., "message": ..., "request_id": ...}``.  No usage or balance
-# endpoint exists for a model access key, so quota is unsupported.
+# Measured 2026-12-20 against the live API (model access key): base URL
+# https://inference.do-ai.run, GET /v1/models lists 71 models (no type field;
+# ids mix chat, embedding, rerank, image, TTS and video models), POST
+# /v1/chat/completions answers non-stream and SSE stream (usage arrives on a
+# final chunk with an empty choices array when stream_options.include_usage is
+# set, followed by [DONE]).  Auth is ``Authorization: Bearer <model access
+# key>``.  Reasoning is requested with ``reasoning_effort`` and returned on
+# ``reasoning_content`` (both stream and non-stream).  Errors carry
+# ``{"error": {"message", "type"}, "message", "status_code"}`` (401/403/404)
+# or ``{"id": "Unauthorized", "message": ...}`` (401); a 403 "not available
+# for your subscription tier" is per-model, not account-wide.  Error details
+# land in README.md.  No usage or balance endpoint exists for a model access
+# key, so quota is in-band only.
 name: digitalocean--chat_completions
 model_type: llm
 format: chat_completions
@@ -20,3 +23,9 @@ connection:
   models_path: /models
 reasoning:
   effort_field: reasoning_effort
+# No usage endpoint for a model access key (the public API answers 403), so
+# the probe is in-band: kept for its ``inband()`` classifier on a 429, never
+# polled.
+quota:
+  probe: digitalocean
+  in_band: true
