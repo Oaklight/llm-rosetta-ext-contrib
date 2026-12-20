@@ -55,6 +55,7 @@ from llm_rosetta.contracts.auth import (
     AuthContext,
     AuthExchangeError,
     BaseAuthExchange,
+    DEFAULT_CREDENTIAL_ROLE,
     InteractiveSetupRequired,
 )
 
@@ -75,6 +76,19 @@ DYNAMIC_CLIENT = "dynamic_agent_client"
 
 SCOPES = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
 RESOURCE = "https://api.openai.com/v1"
+
+# --- The Codex twin ---------------------------------------------------------
+# The plan's usage is not told to this credential (verified live, 2026-12-20:
+# every usage endpoint answers 401 to it).  Codex keeps its own sign-in of the
+# same ChatGPT account and *can* read `/wham/usage`, so the allowance probe
+# (quota.py, ``credential_role = "codex"``) reads the Codex sign-in's token
+# from disk, without refreshing it or writing to Codex's files.  The two
+# sign-ins are tied together by the ``client_id`` this sign-in was issued
+# for, matched against the account's app list by the probe.
+CODEX_ROLE = "codex"
+CODEX_DIR = ".codex"
+CODEX_AUTH_FILE = "auth.json"
+
 CALLBACK_PATH = "/auth/callback"
 WEB_CALLBACK_URI = "http://127.0.0.1:1455/auth/callback"
 PENDING_LOGIN_NAME = "pending-login.json"
@@ -352,6 +366,77 @@ def _verify_id_token(
 # ---------------------------------------------------------------------------
 # The credential store
 # ---------------------------------------------------------------------------
+
+
+def _codex_auth_path() -> Path:
+    home = os.environ.get("CODEX_HOME")
+    return (Path(home) if home else Path.home() / CODEX_DIR) / CODEX_AUTH_FILE
+
+
+def _jwt_claims_unverified(token: str) -> dict[str, Any]:
+    parts = token.split(".")
+    if len(parts) != 3:
+        return {}
+    try:
+        claims = json.loads(_b64url_decode(parts[1]))
+    except (ValueError, json.JSONDecodeError):
+        return {}
+    return claims if isinstance(claims, dict) else {}
+
+
+def _codex_credential(ctx: AuthContext) -> str:
+    """Return the composite the twin quota probe reads: the Codex sign-in's
+    access token, its account id, and this sign-in's client id.
+
+    The Codex token is read as Codex keeps it; it is never refreshed or
+    written back, so an expired token is reported, not spent.
+    """
+    path = _codex_auth_path()
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise AuthExchangeError(
+            f"no Codex sign-in found at {path}; the plan's usage is read through "
+            "the Codex app's sign-in to the same ChatGPT account"
+        ) from None
+    except (ValueError, OSError) as exc:
+        raise AuthExchangeError(
+            f"the Codex sign-in at {path} is not readable: {exc}"
+        ) from exc
+    if not isinstance(doc, dict):
+        raise AuthExchangeError(f"the Codex sign-in at {path} is not an object")
+    tokens = doc.get("tokens") if isinstance(doc.get("tokens"), dict) else doc
+    access = tokens.get("access_token")
+    if not isinstance(access, str) or not access:
+        raise AuthExchangeError(f"the Codex sign-in at {path} carries no access token")
+    exp = _jwt_claims_unverified(access).get("exp")
+    if isinstance(exp, (int, float)) and float(exp) <= time.time():
+        raise AuthExchangeError(
+            "the Codex sign-in's access token has expired; run a Codex command to renew it"
+        )
+    account_id = tokens.get("account_id")
+    if not isinstance(account_id, str) or not account_id:
+        claims = _jwt_claims_unverified(str(tokens.get("id_token") or ""))
+        auth = claims.get("https://api.openai.com/auth")
+        if isinstance(auth, dict):
+            account_id = auth.get("chatgpt_account_id") or ""
+    if not isinstance(account_id, str):
+        account_id = ""
+    # This sign-in's client id, for the twin check.  Not a secret.
+    client_id = ""
+    try:
+        client_id = str(_read_record(ctx).get("client_id") or "")
+    except (AuthExchangeError, InteractiveSetupRequired):
+        client_id = ""
+    if not client_id:
+        client_id = str(_jwt_claims_unverified(access).get("client_id") or "")
+    if not client_id:
+        client_id = str(
+            _jwt_claims_unverified(str(tokens.get("id_token") or "")).get("azp") or ""
+        )
+    return json.dumps(
+        {"access_token": access, "account_id": account_id, "siwc_client_id": client_id}
+    )
 
 
 def _state_dir(ctx: AuthContext) -> Path:
@@ -1099,6 +1184,20 @@ class SignInWithChatGPT(BaseAuthExchange):
         the gateway's event loop free while a token endpoint answers.
         """
         return await asyncio.to_thread(_credential, ctx)
+
+    async def credential_for(self, ctx: AuthContext, role: str) -> str:
+        """Serve the model credential, or the Codex sign-in for the twin read.
+
+        ``"codex"`` is the Codex CLI's own credential, read without refreshing
+        it: the twin quota probe uses it to read the plan's usage for the same
+        ChatGPT account.  Reading it is advisory; it never demotes a model
+        credential.
+        """
+        if role == CODEX_ROLE:
+            return await asyncio.to_thread(_codex_credential, ctx)
+        if role in (DEFAULT_CREDENTIAL_ROLE, ""):
+            return await self.credential(ctx)
+        raise AuthExchangeError(f"this shim serves no {role!r} credential")
 
     def account_id(self, ctx: AuthContext) -> str | None:
         """Return the signed-in subject — the account, not the token.

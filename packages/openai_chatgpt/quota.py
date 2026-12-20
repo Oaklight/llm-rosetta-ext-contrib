@@ -179,4 +179,100 @@ class OpenAICodexProbe:
         return None
 
 
-PROBES: tuple[QuotaProbe, ...] = (OpenAICodexProbe(),)
+def _twin_parts(credential: str) -> dict[str, str]:
+    """Decode the composite Codex credential ``auth.py`` mints for the twin read.
+
+    Raises :class:`QuotaProbeError` when it is not one: an ill-formed twin
+    read must fail closed, not fall through to an unauthenticated request.
+    """
+    from llm_rosetta.contracts.quota import QuotaProbeError
+
+    try:
+        doc = json.loads(credential)
+    except ValueError:
+        raise QuotaProbeError("the Codex credential is not readable JSON") from None
+    if not isinstance(doc, dict):
+        raise QuotaProbeError("the Codex credential is not an object")
+    access = doc.get("access_token")
+    if not isinstance(access, str) or not access:
+        raise QuotaProbeError("the Codex credential carries no access token")
+    client_id = doc.get("siwc_client_id")
+    if not isinstance(client_id, str) or not client_id:
+        # The twin check cannot run without the client id this sign-in was
+        # issued for; showing another account's windows is worse than none.
+        raise QuotaProbeError(
+            "this sign-in's client id is unknown, so the twin cannot be confirmed"
+        )
+    account_id = doc.get("account_id")
+    return {
+        "access_token": access,
+        "account_id": account_id if isinstance(account_id, str) else "",
+        "siwc_client_id": client_id,
+    }
+
+
+class OpenAIChatGPTTwinProbe(OpenAICodexProbe):
+    """The plan's windows, read with the Codex sign-in of the same account.
+
+    The SIWC token itself is refused by every usage endpoint (verified live
+    2026-12-20), so the reading goes through the Codex app's sign-in to the
+    same ChatGPT account — the same pairing magpie uses.  Two calls, both
+    against ``chatgpt.com/backend-api``: first ``GET /wham/usage/chatpass/apps``
+    lists the apps this account let in; the SIWC client id must appear in it
+    exactly once before any window is read, otherwise the Codex account may be
+    a different ChatGPT account and its windows are not this lane's.  Then
+    ``GET /wham/usage`` — the same read :class:`OpenAICodexProbe` parses.
+
+    The gateway asks for the ``codex`` credential (see ``auth.py``), never
+    refreshes it, and treats the reading as advisory because the role is not
+    the model credential.  No Codex sign-in, or no unique twin, is an honest
+    "not read", never another account's numbers.
+    """
+
+    id = "openai_chatgpt_twin"
+    credential_role = "codex"
+
+    def headers(self, credential: str) -> dict[str, str]:
+        try:
+            parts = _twin_parts(credential)
+        except Exception:
+            return {}
+        headers = {
+            "Authorization": f"Bearer {parts['access_token']}",
+            "originator": "codex_cli_rs",
+        }
+        if parts["account_id"]:
+            headers["chatgpt-account-id"] = parts["account_id"]
+        return headers
+
+    async def fetch(self, read: Any, credential: str, url: str) -> Any:
+        from llm_rosetta.contracts.quota import QuotaProbeError, ProbeRefused
+
+        parts = _twin_parts(credential)
+        base = url.split("/wham/usage", 1)[0]
+        status, body = await read(f"{base}/wham/usage/chatpass/apps")
+        if status != 200:
+            raise ProbeRefused(status, body)
+        items = body.get("items") if isinstance(body, dict) else None
+        ids = (
+            [item.get("id") for item in items if isinstance(item, dict)]
+            if isinstance(items, list)
+            else []
+        )
+        matches = ids.count(parts["siwc_client_id"])
+        if matches == 0:
+            raise QuotaProbeError(
+                "the Codex sign-in is not the same ChatGPT account as this "
+                "sign-in; no allowance is shown"
+            )
+        if matches != 1:
+            raise QuotaProbeError(
+                "this sign-in matches the Codex sign-in more than once; not reading"
+            )
+        status, body = await read(url)
+        if status != 200:
+            raise ProbeRefused(status, body)
+        return self.parse(body)
+
+
+PROBES: tuple[QuotaProbe, ...] = (OpenAICodexProbe(), OpenAIChatGPTTwinProbe())

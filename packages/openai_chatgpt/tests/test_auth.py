@@ -29,11 +29,7 @@ import pytest
 
 from llm_rosetta.contracts.auth import AuthContext, InteractiveSetupRequired
 
-MODULE_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "openai_chatgpt"
-    / "auth.py"
-)
+MODULE_PATH = Path(__file__).resolve().parents[2] / "openai_chatgpt" / "auth.py"
 
 # A throwaway 2048-bit key, generated for these tests only.  The exchange
 # verifies RS256 with ``pow`` and ``hashlib``, so the tests sign with the same
@@ -897,3 +893,81 @@ class TestBrowserLogin:
         siwc.complete_login(ctx, f"{started['callback_url']}?{query}")
 
         assert issuer.token_calls()[-1]["client_id"] == "oaiapp_registered"
+
+
+def _jwt(payload: dict[str, Any]) -> str:
+    header = _b64url(json.dumps({"alg": "none"}).encode())
+    body = _b64url(json.dumps(payload).encode())
+    return f"{header}.{body}.sig"
+
+
+class TestCodexTwinCredential:
+    def _write_codex_auth(self, path: Path, **tokens):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"tokens": tokens}))
+
+    def test_missing_codex_sign_in_is_an_error(self, siwc, ctx, monkeypatch, tmp_path):
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "nowhere"))
+        import asyncio
+
+        with pytest.raises(Exception, match="no Codex sign-in"):
+            asyncio.run(siwc.EXCHANGE.credential_for(ctx, "codex"))
+
+    def test_composite_carries_token_account_and_siwc_client_id(
+        self, siwc, ctx, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+        self._write_codex_auth(
+            tmp_path / "codex" / "auth.json",
+            access_token=_jwt({"exp": time.time() + 3600}),
+            account_id="acct-9",
+            id_token=_jwt(
+                {"https://api.openai.com/auth": {"chatgpt_account_id": "acct-9"}}
+            ),
+        )
+        write_record(ctx, client_id="client-siwc")
+        import asyncio
+
+        out = json.loads(asyncio.run(siwc.EXCHANGE.credential_for(ctx, "codex")))
+        assert out["account_id"] == "acct-9"
+        assert out["siwc_client_id"] == "client-siwc"
+        assert out["access_token"]
+
+    def test_account_id_falls_back_to_the_id_token_claim(
+        self, siwc, ctx, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+        self._write_codex_auth(
+            tmp_path / "codex" / "auth.json",
+            access_token=_jwt({"exp": time.time() + 3600}),
+            id_token=_jwt(
+                {"https://api.openai.com/auth": {"chatgpt_account_id": "acct-7"}}
+            ),
+        )
+        write_record(ctx, client_id="client-siwc")
+        import asyncio
+
+        out = json.loads(asyncio.run(siwc.EXCHANGE.credential_for(ctx, "codex")))
+        assert out["account_id"] == "acct-7"
+
+    def test_an_expired_codex_token_is_refused_not_refreshed(
+        self, siwc, ctx, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+        self._write_codex_auth(
+            tmp_path / "codex" / "auth.json",
+            access_token=_jwt({"exp": time.time() - 10}),
+            account_id="acct-9",
+        )
+        import asyncio
+
+        with pytest.raises(Exception, match="expired"):
+            asyncio.run(siwc.EXCHANGE.credential_for(ctx, "codex"))
+
+    def test_an_unknown_role_is_refused(self, siwc, ctx):
+        import asyncio
+
+        from llm_rosetta.contracts.auth import AuthExchangeError
+
+        with pytest.raises(AuthExchangeError):
+            asyncio.run(siwc.EXCHANGE.credential_for(ctx, "nonsense"))

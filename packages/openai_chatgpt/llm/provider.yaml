@@ -26,13 +26,16 @@ connection:
   stream_required: true
   manage_usage_url: https://chatgpt.com/settings/usage
 
-# The plan lane exposes no usage endpoint to the application: the per-app cap
-# and the 5-hour window live in ChatGPT's own settings, and the only signal the
-# route gives is a refusal naming the exhausted window.  So the probe is
-# declared in-band only — kept for its ``inband()`` classifier, never polled.
+# The SIWC access token this lane signs in with is refused by every usage
+# endpoint (checked live, 2026-12-20), so the allowance is read through the
+# Codex app's own sign-in to the same ChatGPT account: the twin probe
+# confirms the pair through the account's app list, then reads /wham/usage.
+# It needs a Codex sign-in on this host and is advisory (role "codex"); with
+# none, or no twin, the reading reports itself unsupported rather than show
+# another account's numbers.  A refusal naming the exhausted window is still
+# the in-band signal the lane declares.
 quota:
-  probe: openai_codex
-  in_band: true
+  probe: openai_chatgpt_twin
 
 tools:
   custom_tools: true

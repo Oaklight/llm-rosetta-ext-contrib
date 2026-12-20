@@ -10,5 +10,5 @@ requires:
 provides:
   shims: [openai_chatgpt--open_responses]
 summary:
-  en: "Sign in with ChatGPT: serves the ChatGPT plan allowance over Open Responses, with an OAuth exchange and an in-band quota probe."
-  zh: "使用 ChatGPT 登录:通过 Open Responses 提供 ChatGPT 套餐额度,含 OAuth 登录交换与带内额度探测。"
+  en: "Sign in with ChatGPT: serves the ChatGPT plan allowance over Open Responses, with an OAuth exchange, an advisory Codex-twin quota probe, and an in-band refusal classifier."
+  zh: "使用 ChatGPT 登录:通过 Open Responses 提供 ChatGPT 套餐额度,含 OAuth 登录交换、经 Codex 孪生凭据的建议性额度探测,以及带内拒绝分类。"
