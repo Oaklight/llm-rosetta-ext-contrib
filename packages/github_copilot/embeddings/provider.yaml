@@ -11,7 +11,7 @@
 name: github_copilot--embedding
 model_type: embeddings
 format: openai
-display_name: GitHub Copilot (embeddings)
+display_name: embeddings
 hint_msg:
   en: "GitHub Copilot embeddings. Send `input` as an array (the Copilot endpoint refuses a plain string); `text-embedding-3-small` and `text-embedding-3-small-inference` answered 200 in the live probe, with `dimensions` supported."
   zh: "GitHub Copilot embeddings。请将 `input` 作为数组发送（Copilot 端点拒绝纯字符串）；实测 `text-embedding-3-small` 与 `text-embedding-3-small-inference` 返回 200，支持 `dimensions`。"

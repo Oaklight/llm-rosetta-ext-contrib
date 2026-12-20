@@ -7,7 +7,7 @@
 name: github_copilot--chat_completions
 model_type: llm
 format: chat_completions
-display_name: GitHub Copilot
+display_name: chat_completions
 hint_msg:
   en: "Experimental native GitHub Copilot lane. Sign in once with the GitHub device flow, or supply an existing GitHub token (provider api_key or GITHUB_COPILOT_TOKEN) with Copilot access. The account's /models list is fetched from the Copilot API; availability depends on the plan. Use only within GitHub's terms; automated or bulk use can affect the account."
   zh: "实验性原生 GitHub Copilot 通道。请先通过 GitHub 设备授权登录一次，或提供现有具备 Copilot 权限的 GitHub 令牌（provider api_key 或 GITHUB_COPILOT_TOKEN）。模型列表从 Copilot API 的 /models 获取，可用性取决于套餐。请在 GitHub 条款范围内使用；自动化或批量调用可能影响账号。"
