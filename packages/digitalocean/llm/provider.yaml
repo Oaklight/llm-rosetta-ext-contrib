@@ -1,0 +1,22 @@
+# DigitalOcean Serverless Inference: Chat Completions lane.
+#
+# Read from the official docs (docs.digitalocean.com/products/inference,
+# checked 2026-12-19): base URL https://inference.do-ai.run, GET /v1/models
+# lists the models, POST /v1/chat/completions answers chat, SSE streaming and
+# tool calls.  Auth is ``Authorization: Bearer <model access key>``; a full
+# access personal access token is also accepted, but the docs advise a model
+# access key for applications.  Reasoning is requested with
+# ``reasoning_effort`` and returned on ``reasoning_content``, which the
+# Chat Completions converter already reads.  Errors are
+# ``{"id": ..., "message": ..., "request_id": ...}``.  No usage or balance
+# endpoint exists for a model access key, so quota is unsupported.
+name: digitalocean--chat_completions
+model_type: llm
+format: chat_completions
+display_name: DigitalOcean Serverless Inference
+
+connection:
+  base_url: https://inference.do-ai.run/v1
+  models_path: /models
+reasoning:
+  effort_field: reasoning_effort

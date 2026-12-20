@@ -1,0 +1,7 @@
+# DigitalOcean Serverless Inference: foundation models (DigitalOcean-hosted and
+# third-party) behind one OpenAI-compatible endpoint, signed with a model
+# access key.  One credential for every endpoint.
+group_label: DigitalOcean
+connection:
+  base_url: https://inference.do-ai.run/v1
+  api_key_env: MODEL_ACCESS_KEY

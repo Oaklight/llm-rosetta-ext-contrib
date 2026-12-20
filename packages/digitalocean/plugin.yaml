@@ -1,0 +1,13 @@
+# One manifest per extension folder; the schema is contracts/extension_manifest.schema.json.
+id: digitalocean
+name: "DigitalOcean Serverless Inference"
+version: 0.1.0
+maturity: experimental
+requires:
+  surface: 1
+  ir: 1
+provides:
+  shims: [digitalocean--chat_completions]
+summary:
+  en: OpenAI-compatible Chat Completions lane for DigitalOcean Serverless Inference, signed with a model access key.
+  zh: DigitalOcean Serverless Inference 的 OpenAI 兼容 Chat Completions 通道,使用 model access key 认证。
