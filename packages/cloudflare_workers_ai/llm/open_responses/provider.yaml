@@ -9,7 +9,7 @@
 name: cloudflare_workers_ai--open_responses
 model_type: llm
 format: open_responses
-display_name: Cloudflare Workers AI (Responses, GPT-OSS)
+display_name: open_responses
 hint_msg:
   en: "OpenAI Responses API on Workers AI. Only the GPT-OSS models (@cf/openai/gpt-oss-20b, @cf/openai/gpt-oss-120b) answer this endpoint; other models return HTTP 400."
   zh: "Workers AI 上的 OpenAI Responses API。只有 GPT-OSS 模型(@cf/openai/gpt-oss-20b、@cf/openai/gpt-oss-120b)响应该端点,其他模型返回 HTTP 400。"
