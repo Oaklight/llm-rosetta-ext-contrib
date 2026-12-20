@@ -2,7 +2,7 @@
 id: opencode
 name: OpenCode
 version: 0.5.1
-maturity: beta
+maturity: stable
 tags: ["tier:subscription", "tier:paid"]
 requires:
   surface: 1

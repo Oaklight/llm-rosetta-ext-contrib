@@ -12,7 +12,7 @@ OpenCode as a provider for [llm-rosetta](https://github.com/Oaklight/llm-rosetta
 
 Go (monthly subscription) and Zen (account balance) share one key; the default is the Go subscription lane. For the Zen balance lane set Base URL to `https://opencode.ai/zen/v1`. The Go allowance probe is `quota.py`. The keyless free pool ships as its own package (`opencode_zen_free`).
 
-Maturity: beta (tests plus one live verification). Moved here from `llm-rosetta-shim-contrib/providers/opencode`, which took it from core (Oaklight/llm-rosetta#1660 S7); the tree is unchanged, so every shim keeps its name.
+Maturity: stable (tests, a dated live probe and about 99k production requests). Moved here from `llm-rosetta-shim-contrib/providers/opencode`, which took it from core (Oaklight/llm-rosetta#1660 S7); the tree is unchanged, so every shim keeps its name.
 
 ## Install
 

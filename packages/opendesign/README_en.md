@@ -127,7 +127,7 @@ quota:
 
 ## Verified live: 2026-11-14
 
-Maturity: beta (tests plus one live verification).
+Maturity: stable (tests plus a dated live verification).
 
 The endpoint, header split, model-list path, device flow, and the three
 control-plane reads were exercised against a live Open Design account on

@@ -11,7 +11,7 @@ OpenRouter 的各个 lane 共用一个凭据。`openrouter--messages` 在 `https
 | `openrouter--open_responses` |
 | `openrouter--rerank` |
 
-成熟度:beta。旧发布元数据中的 `since`:2026-11-19(说明部分注明了它对应的日期)。
+成熟度:stable。旧发布元数据中的 `since`:2026-11-19(说明部分注明了它对应的日期)。
 
 从 `llm-rosetta-shim-contrib/providers/openrouter` 迁移而来。
 

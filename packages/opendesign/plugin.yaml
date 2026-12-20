@@ -2,7 +2,7 @@
 id: opendesign
 name: OpenDesign
 version: 0.3.2
-maturity: beta
+maturity: stable
 tags: ["tier:subscription", "auth:device"]
 requires:
   surface: 1

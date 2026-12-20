@@ -12,7 +12,7 @@ OpenCode 作为 [llm-rosetta](https://github.com/Oaklight/llm-rosetta) 的 provi
 
 Go(按月订阅)和 Zen(账户余额)共用一个密钥;默认是 Go 订阅 lane。若要使用 Zen 余额 lane,请将 Base URL 设为 `https://opencode.ai/zen/v1`。Go 额度探测由 `quota.py` 完成。无需密钥的免费池作为独立的包提供(`opencode_zen_free`)。
 
-成熟度:beta(测试加一次实机验证)。从 `llm-rosetta-shim-contrib/providers/opencode` 迁移而来,后者又来自核心(Oaklight/llm-rosetta#1660 S7);目录树未变,因此每个 shim 都保留原名。
+成熟度:stable(测试、带日期的实机探测和约 99k 条生产请求)。从 `llm-rosetta-shim-contrib/providers/opencode` 迁移而来,后者又来自核心(Oaklight/llm-rosetta#1660 S7);目录树未变,因此每个 shim 都保留原名。
 
 ## 安装
 

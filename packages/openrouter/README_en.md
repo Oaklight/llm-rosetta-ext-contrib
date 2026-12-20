@@ -11,7 +11,7 @@ OpenRouter lanes on one credential. `openrouter--messages` answers on `https://o
 | `openrouter--open_responses` |
 | `openrouter--rerank` |
 
-Maturity: beta. `since` in the old release metadata: 2026-11-19 (Notes say what it dates).
+Maturity: stable. `since` in the old release metadata: 2026-11-19 (Notes say what it dates).
 
 Moved here from `llm-rosetta-shim-contrib/providers/openrouter`.
 

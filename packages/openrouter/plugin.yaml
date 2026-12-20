@@ -2,7 +2,7 @@
 id: openrouter
 name: OpenRouter
 version: 0.5.2
-maturity: beta
+maturity: stable
 tags: ["tier:paid"]
 requires:
   surface: 1
