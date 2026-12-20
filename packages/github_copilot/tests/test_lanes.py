@@ -178,6 +178,115 @@ def test_openai_decisions_pipeline_matches_the_live_wire_shape():
     assert response["usage"] == {"input_tokens": 264}
 
 
+def test_embedding_pipeline_preserves_batch_order_and_usage():
+    pipeline = EmbeddingConversionPipeline("openai", "openai")
+    request = pipeline.convert_request(
+        {"model": "text-embedding-3-small", "input": ["hello world", " hello world "]}
+    )
+    assert request["input"] == ["hello world", " hello world "]
+    assert "dimensions" not in request
+
+    response = pipeline.convert_response(
+        {
+            "data": [
+                {"index": 0, "embedding": [0.1, 0.2]},
+                {"index": 1, "embedding": [0.3, 0.4]},
+            ],
+            "usage": {"prompt_tokens": 5, "total_tokens": 5},
+        },
+        model="text-embedding-3-small",
+    )
+    assert [d["index"] for d in response["data"]] == [0, 1]
+    assert [d["embedding"] for d in response["data"]] == [[0.1, 0.2], [0.3, 0.4]]
+    assert response["usage"] == {"prompt_tokens": 5, "total_tokens": 5}
+
+
+def test_openai_decisions_score_wire_shape_and_live_usage():
+    pipeline = DecisionConversionPipeline("openai_decisions", "openai_decisions")
+    response = pipeline.convert_response(
+        {
+            "model": "gpt-6-luna",
+            "answers": [
+                {"type": "predicate", "name": "urgent", "probability": 0.88},
+                {
+                    "type": "choice",
+                    "name": "dept",
+                    "choice": "billing",
+                    "probabilities": [
+                        {"value": "billing", "probability": 1.0},
+                        {"value": "technical", "probability": 0.0},
+                    ],
+                    "confidence": 1.0,
+                },
+                {
+                    "type": "score",
+                    "name": "severity",
+                    "score": 1.28,
+                    "probabilities": [
+                        {"value": 0, "label": "Low", "probability": 0.0},
+                        {"value": 1, "label": "Medium", "probability": 0.72},
+                        {"value": 2, "label": "High", "probability": 0.28},
+                    ],
+                    "confidence": 0.58,
+                },
+            ],
+            "usage": {"input_tokens": 384, "output_tokens": 0, "total_tokens": 384},
+        }
+    )
+    answers = {a["name"]: a for a in response["answers"]}
+    assert answers["severity"]["type"] == "score"
+    assert answers["severity"]["score"] == pytest.approx(1.28)
+    assert [p["label"] for p in answers["severity"]["probabilities"]] == [
+        "Low",
+        "Medium",
+        "High",
+    ]
+    assert answers["severity"]["confidence"] == pytest.approx(0.58)
+    # Core's OpenAI Decisions converter keeps input/output tokens, not total_tokens.
+    assert response["usage"] == {"input_tokens": 384, "output_tokens": 0}
+
+
+def test_systemone_score_wire_shape_and_live_usage():
+    pipeline = DecisionConversionPipeline("systemone", "systemone")
+    response = pipeline.convert_response(
+        {
+            "model": "microsoft-decision-1.1",
+            "answers": {
+                "urgent": {"type": "noul", "noul": 0.9623655267674986},
+                "dept": {
+                    "type": "choice",
+                    "choice": "billing",
+                    "confidence": 0.9982520659306791,
+                    "probabilities": {
+                        "billing": 0.9991260329653395,
+                        "technical": 0.0008739670346603402,
+                    },
+                },
+                "severity": {
+                    "type": "score",
+                    "score": 1.4928901265558894,
+                    "confidence": 0.2733767491661332,
+                    "legend": {"0": "Low", "1": "Medium", "2": "High"},
+                    "probabilities": {
+                        "0": 0.02269437288819943,
+                        "1": 0.4617211276677118,
+                        "2": 0.5155844994440888,
+                    },
+                },
+            },
+            "usage": {"input_tokens": 95, "output_tokens": 3},
+        }
+    )
+    answers = response["answers"]
+    assert answers["urgent"]["noul"] == pytest.approx(0.9623655267674986)
+    assert answers["dept"]["choice"] == "billing"
+    assert answers["severity"]["type"] == "score"
+    assert answers["severity"]["score"] == pytest.approx(1.4928901265558894)
+    assert answers["severity"]["legend"] == {"0": "Low", "1": "Medium", "2": "High"}
+    assert answers["severity"]["confidence"] == pytest.approx(0.2733767491661332)
+    assert response["usage"] == {"input_tokens": 95, "output_tokens": 3}
+
+
 def test_systemone_pipeline_matches_the_live_wire_shape():
     pipeline = DecisionConversionPipeline("systemone", "systemone")
     request = pipeline.convert_request(

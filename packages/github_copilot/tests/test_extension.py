@@ -17,6 +17,15 @@ def test_folder_passes_ext_check():
     assert run_ext_check(_ROOT, build=False) == 0
 
 
+def test_shim_tree_is_canonical_and_migration_stable():
+    from llm_rosetta.authoring.tree_contract import check_tree, plan_migration
+
+    assert check_tree(_ROOT.parent, only=_ROOT.name) == []
+    moves, notes = plan_migration(_ROOT.parent, only=_ROOT.name)
+    assert moves == []
+    assert notes == []
+
+
 def test_metadata_is_experimental_and_names_the_shim():
     plugin = yaml.safe_load((_ROOT / "plugin.yaml").read_text(encoding="utf-8"))
     assert plugin["id"] == "github_copilot"
@@ -25,6 +34,7 @@ def test_metadata_is_experimental_and_names_the_shim():
     assert plugin["tags"] == ["tier:subscription", "auth:device"]
     assert plugin["provides"]["shims"] == [
         "github_copilot--chat_completions",
+        "github_copilot--fim_chat_completions",
         "github_copilot--embedding",
         "github_copilot--systemone",
         "github_copilot--openai_decisions",
@@ -37,7 +47,7 @@ def test_metadata_is_experimental_and_names_the_shim():
 
 def test_leaf_declares_the_probe_and_bilingual_hint():
     leaf = yaml.safe_load(
-        (_ROOT / "llm" / "provider.yaml").read_text(encoding="utf-8")
+        (_ROOT / "chat" / "llm" / "provider.yaml").read_text(encoding="utf-8")
     )
     assert leaf["name"] == SHIM
     assert leaf["model_type"] == "llm"
