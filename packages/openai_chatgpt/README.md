@@ -20,6 +20,8 @@ pip install "git+https://github.com/Oaklight/llm-rosetta-ext-contrib@openai_chat
 
 No dated live record is in the tree; the date is the reading of 125 production requests 2026-10-11..2026-11-21 (#1660 usage evidence). `auth.py` is an OAuth exchange (`auth.kind == "oauth"`); `quota.py` carries the in-band `openai_codex` probe the leaf names.
 
+Quota probe status (2026-12-19): `quota.py` parses the Codex `wham/usage` reply defensively (non-numeric, non-finite and out-of-range values read as unknown, never as zero) and is covered by mocked tests only. A live check of whether the plan's OAuth token is accepted by `wham/usage` was **not run**: no ChatGPT credential was present in the shim store and no Codex CLI `auth.json` existed on the test host. The lane therefore stays `quota.in_band: true`; the endpoint is a documented best effort, not a verified one.
+
 ## Credential
 
 - No `api_key_env`: the credential is minted by `auth.py` beside this file.

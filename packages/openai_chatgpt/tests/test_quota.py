@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import base64
 import json
+from datetime import datetime, timezone
 
 import pytest
 
 from llm_rosetta.api import get_shim
-from llm_rosetta.contracts.quota import resolve_probe
+from llm_rosetta.contracts.quota import QuotaProbeError, resolve_probe
 from llm_rosetta_ext.openai_chatgpt.quota import OpenAICodexProbe
 
 # The probe ships with the shim; a test resolves against it directly.
@@ -138,3 +139,142 @@ class TestProbeResolution:
         assert match is not None
         assert match.probe.id == "openai_codex"
         assert match.url is None
+
+
+class TestProbeRobustness:
+    """Mocked-only coverage: no live reply backs these shapes."""
+
+    probe = OpenAICodexProbe()
+
+    @staticmethod
+    def _jwt(claims: object) -> str:
+        payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode()
+        return f"h.{payload.rstrip('=')}.s"
+
+    @pytest.mark.parametrize("key", ["", "a.b", "a.!!!.c", "a.bm90LWpzb24.c"])
+    def test_malformed_token_yields_no_header(self, key):
+        assert self.probe.headers(key) == {}
+
+    @pytest.mark.parametrize(
+        "claims",
+        [
+            [],
+            {"https://api.openai.com/auth": "x"},
+            {"https://api.openai.com/auth": {}},
+            {"https://api.openai.com/auth": {"chatgpt_account_id": ""}},
+        ],
+    )
+    def test_unusable_claims_yield_no_header(self, claims):
+        assert self.probe.headers(self._jwt(claims)) == {}
+
+    def test_other_hosts_do_not_match(self):
+        assert self.probe.match("https://api.openai.com/v1") is None
+        assert self.probe.match("https://chatgpt.com/other") is None
+
+    @pytest.mark.parametrize("body", [None, [], "text", 3])
+    def test_non_object_reply_is_an_error(self, body):
+        with pytest.raises(QuotaProbeError):
+            self.probe.parse(body)
+
+    def test_missing_rate_limit_is_an_error(self):
+        with pytest.raises(QuotaProbeError):
+            self.probe.parse({"plan_type": "plus"})
+
+    def test_rate_limit_without_windows_is_an_error(self):
+        with pytest.raises(QuotaProbeError):
+            self.probe.parse({"rate_limit": {"allowed": True, "primary_window": None}})
+
+    def test_missing_quota_fields_are_unknown_not_zero(self):
+        plan, windows = self.probe.parse({"rate_limit": {"primary_window": {}}})
+        assert plan is None
+        assert windows[0].used_percent is None
+        assert windows[0].span_seconds is None
+        assert windows[0].resets_at is None
+        assert windows[0].name == "Allowance"
+        assert not windows[0].exhausted
+
+    def test_non_numeric_values_are_ignored(self):
+        _, windows = self.probe.parse(
+            {
+                "rate_limit": {
+                    "primary_window": {
+                        "used_percent": "50",
+                        "limit_window_seconds": True,
+                        "reset_at": float("inf"),
+                        "reset_after_seconds": float("nan"),
+                    }
+                }
+            }
+        )
+        assert windows[0].used_percent is None
+        assert windows[0].span_seconds is None
+        assert windows[0].resets_at is None
+
+    def test_absurd_reset_timestamp_does_not_raise(self):
+        _, windows = self.probe.parse(
+            {"rate_limit": {"primary_window": {"reset_at": 1e30}}}
+        )
+        assert windows[0].resets_at is None
+
+    def test_reset_after_seconds_is_relative_to_now(self):
+        _, windows = self.probe.parse(
+            {"rate_limit": {"primary_window": {"reset_after_seconds": 600}}}
+        )
+        delta = windows[0].resets_at - datetime.now(timezone.utc)
+        assert 590 < delta.total_seconds() <= 600
+
+    def test_window_names_follow_the_span(self):
+        _, windows = self.probe.parse(
+            {
+                "rate_limit": {
+                    "primary_window": {"limit_window_seconds": 18000},
+                    "secondary_window": {"limit_window_seconds": 1000},
+                }
+            }
+        )
+        assert [w.name for w in windows] == ["5 hours", "Allowance"]
+
+    def test_window_level_refusal_is_rate_limited(self):
+        _, windows = self.probe.parse(
+            {"rate_limit": {"primary_window": {"used_percent": 10, "allowed": False}}}
+        )
+        assert windows[0].status == "rate-limited"
+        assert windows[0].exhausted
+
+    def test_credits_mark_a_spent_window_not_a_healthy_one(self):
+        _, windows = self.probe.parse(
+            {
+                "credits": {"unlimited": True},
+                "rate_limit": {
+                    "primary_window": {"used_percent": 100},
+                    "secondary_window": {"used_percent": 20},
+                },
+            }
+        )
+        assert windows[0].status == "credits"
+        assert windows[1].status == ""
+
+    @pytest.mark.parametrize(
+        ("status", "needle"),
+        [(401, "does not authenticate"), (403, "not eligible"), (500, "HTTP 500")],
+    )
+    def test_auth_and_server_errors_are_described(self, status, needle):
+        text = self.probe.describe_error(status, {"error": {"message": "nope"}})
+        assert needle in text
+
+    def test_forbidden_error_carries_the_vendor_message(self):
+        assert "nope" in self.probe.describe_error(403, {"error": {"message": "nope"}})
+
+    def test_429_is_an_in_band_cooldown(self):
+        signal = self.probe.inband(429, {"error": {"message": "slow down"}})
+        assert signal is not None
+        assert signal.cooldown_seconds == 60
+
+    def test_403_cooldown_only_for_the_sharing_limit(self):
+        assert self.probe.inband(403, {"error": {"message": "other"}}) is None
+        body = {"error": {"message": "subscription_sharing_usage_limit_exceeded"}}
+        assert self.probe.inband(403, body) is not None
+
+    @pytest.mark.parametrize("status", [200, 401, 500])
+    def test_other_statuses_are_not_in_band(self, status):
+        assert self.probe.inband(status, {}) is None
