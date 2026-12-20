@@ -2,7 +2,7 @@ name: modelscope--chat_completions
 model_type: llm
 format: chat_completions
 
-# Measured 2026-11-13: GET /v1/models answers 200 with 38 entries in the
+# Measured 2026-11-13: GET /v1/models answers 200 with 38 entries (43 on 2026-12-20) in the
 # OpenAI shape and no type field, so the whole catalogue is offered.
 #
 # Access needs a real-name verified Alibaba Cloud account bound to the
@@ -10,3 +10,9 @@ format: chat_completions
 # user, at most 500 per model).
 connection:
   base_url: https://api-inference.modelscope.cn/v1
+
+# API-Inference has no usage endpoint, so the probe is declared in-band only:
+# kept for its ``inband()`` classifier on a 429, never polled.
+quota:
+  probe: modelscope
+  in_band: true
