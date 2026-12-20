@@ -1,0 +1,17 @@
+# ModelScope API-Inference, open_responses lane: /v1/responses.  Same account, key and model
+# catalogue as the chat_completions lane (see its notes); a model that is
+# refused there is refused here.
+name: modelscope--open_responses
+model_type: llm
+format: open_responses
+display_name: ModelScope (Responses)
+hint_msg:
+  en: "OpenAI Responses API on API-Inference (POST /v1/responses). Verified 2026-12-20 on Qwen/Qwen3.8-27B: reasoning and message items, function_call, streaming."
+
+error_class_rules:
+  - pattern: 'email verification|account security'
+    class: credential
+
+quota:
+  probe: modelscope
+  in_band: true

@@ -1,0 +1,40 @@
+name: modelscope--chat_completions
+model_type: llm
+format: chat_completions
+
+# Verified live 2026-12-20 (account with email verification done):
+# GET /v1/models answers 200 with 43 entries in the OpenAI shape
+# ({"id": "org/Model", "object": "", "owned_by": "system"}) and no type field.
+# Only 13 of the 43 answered a chat request that day; the rest are refused per
+# model (400 "has no provider supported", 401 token/authorisation errors,
+# 403 early-access, 404, 429 busy), and the catalogue carries nothing that
+# predicts it, so the picker offers the whole list minus the image-editing
+# models (``transforms.py`` drops them by id).
+#
+# Chat replies carry both ``message`` and ``delta`` in each choice, plus
+# ``reasoning_content`` and empty ``function_calls``/``tool_calls`` keys; with a
+# small max_tokens a reasoning model can spend the whole budget on
+# ``reasoning_content`` and return an empty ``content``.  Streaming works with
+# ``stream_options.include_usage`` (final usage chunk, then [DONE]); the tool
+# round trip works.
+#
+# An account without email verification gets 403 "For account security,
+# please complete your profile via email verification" on every model.
+connection:
+  base_url: https://api-inference.modelscope.cn/v1
+
+# A 403 body matching the account-security refusal is an account-level
+# block, not a request problem: demote the credential so another account can
+# serve.  Other 4xx pass through unchanged.
+error_class_rules:
+  - pattern: 'email verification|account security'
+    class: credential
+
+# API-Inference has no usage endpoint, and no rate-limit header appeared on any
+# response (200, 400, 401, 403, 429) on 2026-12-20, so the probe is in-band
+# only: kept for its ``inband()`` classifier on a 429, never polled.  A 429 is
+# per model ("该模型当前访问量过大", code 1305, or "Too many requests"), not
+# per account.
+quota:
+  probe: modelscope
+  in_band: true

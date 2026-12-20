@@ -1,0 +1,17 @@
+# ModelScope API-Inference, messages lane: /v1/messages.  Same account, key and model
+# catalogue as the chat_completions lane (see its notes); a model that is
+# refused there is refused here.
+name: modelscope--messages
+model_type: llm
+format: messages
+display_name: ModelScope (Anthropic Messages)
+hint_msg:
+  en: "Anthropic Messages API on API-Inference (POST /v1/messages). Verified 2026-12-20 on Qwen/Qwen3.8-27B: text, thinking blocks, tool_use, streaming events. Accepts Bearer or x-api-key."
+
+error_class_rules:
+  - pattern: 'email verification|account security'
+    class: credential
+
+quota:
+  probe: modelscope
+  in_band: true
