@@ -8,7 +8,7 @@
 name: cloudflare_workers_ai--embeddings
 model_type: embeddings
 format: openai
-display_name: Cloudflare Workers AI (embeddings)
+display_name: embeddings
 hint_msg:
   en: "Cloudflare Workers AI embeddings. Text Embeddings models only (for example @cf/baai/bge-m3); the account id is part of the base_url like the chat lane."
   zh: "Cloudflare Workers AI 向量嵌入。仅限 Text Embeddings 类模型(例如 @cf/baai/bge-m3);账户 ID 与聊天通道一样包含在 base_url 中。"

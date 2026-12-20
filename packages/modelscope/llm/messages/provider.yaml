@@ -4,7 +4,7 @@
 name: modelscope--messages
 model_type: llm
 format: messages
-display_name: ModelScope (Anthropic Messages)
+display_name: messages
 hint_msg:
   en: "Anthropic Messages API on API-Inference (POST /v1/messages). Verified 2026-12-20 on Qwen/Qwen3.8-27B: text, thinking blocks, tool_use, streaming events. Accepts Bearer or x-api-key."
 

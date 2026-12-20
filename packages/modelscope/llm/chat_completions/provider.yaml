@@ -1,4 +1,5 @@
 name: modelscope--chat_completions
+display_name: chat_completions
 model_type: llm
 format: chat_completions
 

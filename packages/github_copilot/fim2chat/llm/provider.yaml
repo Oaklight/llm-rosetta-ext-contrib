@@ -12,7 +12,7 @@
 name: github_copilot--fim_chat_completions
 model_type: llm
 format: chat_completions
-display_name: GitHub Copilot (FIM prototype, lossy)
+display_name: FIM2Chat
 hint_msg:
   en: "EXPERIMENTAL, LOSSY, OPT-IN: wraps the GitHub Copilot FIM inline-completion endpoint as a Chat Completions-shaped surface (fixed engine gpt-41-copilot). Messages are flattened into one prompt with an empty suffix; there is no native tool_calls, role isolation, model echo, or usage reporting, and streaming is text-only. The native github_copilot--chat_completions lane is the default chat path; this lane never falls back and must not be used to bypass quotas or disguise generic chat as editor completion. Use only within GitHub's terms."
   zh: "实验性、有损、需显式选择：将 GitHub Copilot FIM 行内补全端点包装为 Chat Completions 形态（固定引擎 gpt-41-copilot）。消息被扁平化为单个 prompt，suffix 为空；不支持原生 tool_calls、角色隔离、模型回显或用量统计，流式仅文本。默认聊天请使用原生 github_copilot--chat_completions 通道；本通道不会自动回退，禁止用于绕过配额或将普通聊天伪装为编辑器补全。请在 GitHub 条款范围内使用。"

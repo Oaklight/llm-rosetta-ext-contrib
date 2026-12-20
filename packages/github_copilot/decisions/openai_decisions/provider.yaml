@@ -8,7 +8,7 @@
 name: github_copilot--openai_decisions
 model_type: decisions
 format: openai_decisions
-display_name: GitHub Copilot (OpenAI Decisions)
+display_name: openai_decisions
 hint_msg:
   en: "GitHub Copilot decision models on OpenAI's Decisions wire format (`POST /v1/decisions`), using the account's Copilot token. Results are probabilistic typed answers, not chat completions."
   zh: "GitHub Copilot 决策模型，使用 OpenAI Decisions 线格式（`POST /v1/decisions`），以账号的 Copilot 令牌认证。返回的是概率化类型化答案，不是聊天补全。"

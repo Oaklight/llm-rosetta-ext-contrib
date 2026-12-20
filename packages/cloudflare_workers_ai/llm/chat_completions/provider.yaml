@@ -1,7 +1,7 @@
 name: cloudflare_workers_ai--chat_completions
 model_type: llm
 format: chat_completions
-display_name: Cloudflare Workers AI
+display_name: chat_completions
 
 # Documented (developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility):
 # the base URL carries the account id, auth is ``Authorization: Bearer <token>``,

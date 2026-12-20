@@ -24,7 +24,7 @@
 name: cloudflare_workers_ai--clef
 model_type: decisions
 format: systemone
-display_name: Cloudflare Workers AI (Clef decisions)
+display_name: systemone
 hint_msg:
   en: "Clef decision model on Workers AI via the native /ai/run route (System One wire format). Question types: noul, choice, score. The only decision-family lane; the response arrives inside Cloudflare's result envelope (see README)."
   zh: "经原生 /ai/run 路由、原生 System One 线格式的 Workers AI Clef 决策模型。支持 noul/choice/score 三种问题类型。本扩展唯一的决策通道；响应带 Cloudflare result 信封（见 README）。"

@@ -23,7 +23,7 @@
 name: digitalocean--open_responses
 model_type: llm
 format: open_responses
-display_name: DigitalOcean Serverless Inference (Responses)
+display_name: open_responses
 
 # The base_url template for this format is {base_url}/responses; the group
 # base_url (.../v1) yields .../v1/responses.  Discovery uses the same
