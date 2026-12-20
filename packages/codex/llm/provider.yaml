@@ -1,0 +1,33 @@
+# codex--open_responses — the Codex plan backend, Open Responses wire format.
+#
+# Route A ("direct HTTP with the Codex credential"): the request goes
+# straight to https://chatgpt.com/backend-api/codex, the same route the
+# Codex CLI takes, with the same account id header.  zstd request
+# compression (what recent Codex builds send) is NOT used; plain JSON is
+# accepted.
+name: codex--open_responses
+model_type: llm
+format: open_responses
+display_name: Codex (ChatGPT plan)
+hint_msg:
+  en: "Codex plan lane over the same backend the Codex CLI uses. Requires a Codex sign-in on this host (run `codex login`). Quota counts against the same plan windows the Codex CLI sees. Undocumented surface; may change or refuse at any time."
+  zh: "Codex 套餐通道，走与 Codex CLI 相同的后端。需要本机已登录 Codex（先运行 `codex login`）。额度消耗计入 Codex CLI 看到的同一套餐窗口。该接口未官方公布，可能随时变更或被拒绝。"
+
+connection:
+  base_url: https://chatgpt.com/backend-api/codex
+  models_path: https://chatgpt.com/backend-api/codex/models?client_version=0.179.0
+  stream_required: true
+  store_default: false
+  hoist_system_messages: true
+  transport: codex
+  # The identity the Codex backend expects; house style is to send them.
+  headers:
+    originator: codex_cli_rs
+    user-agent: codex_cli_rs/0.179.0
+    version: "0.179.0"
+    openai-beta: responses=experimental
+  manage_usage_url: https://chatgpt.com/settings/usage
+
+quota:
+  probe: codex
+  interval: 300

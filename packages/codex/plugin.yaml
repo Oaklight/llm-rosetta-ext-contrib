@@ -1,0 +1,15 @@
+# One manifest per extension folder; the schema is contracts/extension_manifest.schema.json.
+id: codex
+name: "Codex (ChatGPT plan)"
+version: 0.1.0
+maturity: experimental
+tags: ["tier:subscription", "auth:codex-cli"]
+requires:
+  surface: 1
+  ir: 1
+provides:
+  shims: [codex--open_responses]
+  transports: [codex]
+summary:
+  en: "Codex (ChatGPT plan) via the Codex CLI credential: a Responses lane on chatgpt.com/backend-api/codex, plus the plan quota probe."
+  zh: "通过 Codex CLI 凭据接入 Codex（ChatGPT 套餐）：基于 chatgpt.com/backend-api/codex 的 Responses 通道与套餐额度探测。"
