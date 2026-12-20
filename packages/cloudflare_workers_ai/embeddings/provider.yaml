@@ -1,0 +1,29 @@
+# Cloudflare Workers AI — embeddings lane.
+#
+# The same OpenAI-compatible host serves ``POST /embeddings`` (verified
+# live 2026-12-20: HTTP 200, ``data[].embedding`` float list, no ``usage``
+# block).  The gateway's shared openai embeddings converter fits
+# unmodified, so this lane declares no transforms beyond the model-list
+# filter.
+name: cloudflare_workers_ai--embeddings
+model_type: embeddings
+format: openai
+display_name: Cloudflare Workers AI (embeddings)
+hint_msg:
+  en: "Cloudflare Workers AI embeddings. Text Embeddings models only (for example @cf/baai/bge-m3); the account id is part of the base_url like the chat lane."
+  zh: "Cloudflare Workers AI 向量嵌入。仅限 Text Embeddings 类模型(例如 @cf/baai/bge-m3);账户 ID 与聊天通道一样包含在 base_url 中。"
+
+# Same ACCOUNT_ID placeholder rule as the chat lane: the gateway does not
+# expand it, so the operator replaces ``ACCOUNT_ID`` in base_url below and,
+# for discovery, sets models_path to the search URL with the real account id:
+#   https://api.cloudflare.com/client/v4/accounts/<id>/ai/models/search
+connection:
+  base_url: https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1
+  default_path: /embeddings
+
+# Same in-band quota declaration as the chat lane: Workers AI has no keyed
+# usage endpoint, and this lane's calls consume the same daily neuron pool
+# (a 429/3036 here means the daily free allocation is spent).
+quota:
+  probe: cloudflare_workers_ai
+  in_band: true

@@ -1,0 +1,31 @@
+# Cloudflare Workers AI — Responses lane.
+#
+# Workers AI serves the OpenAI Responses API at ``POST /responses`` for the
+# GPT-OSS family only (verified live 2026-12-20: @cf/openai/gpt-oss-20b
+# answered 200 with reasoning + message output items; a Llama model gets
+# HTTP 400).  Non-streaming works, and the response carries ``usage`` with a
+# ``neurons`` field next to the token counts.  Documented as the GPT-OSS lane
+# for that reason; do not point other models at it.
+name: cloudflare_workers_ai--open_responses
+model_type: llm
+format: open_responses
+display_name: Cloudflare Workers AI (Responses, GPT-OSS)
+hint_msg:
+  en: "OpenAI Responses API on Workers AI. Only the GPT-OSS models (@cf/openai/gpt-oss-20b, @cf/openai/gpt-oss-120b) answer this endpoint; other models return HTTP 400."
+  zh: "Workers AI 上的 OpenAI Responses API。只有 GPT-OSS 模型(@cf/openai/gpt-oss-20b、@cf/openai/gpt-oss-120b)响应该端点,其他模型返回 HTTP 400。"
+
+# Same ACCOUNT_ID placeholder rule as the chat lane: the gateway does not
+# expand it, so the operator replaces ``ACCOUNT_ID`` in base_url below and,
+# for discovery, sets models_path to the search URL with the real account id:
+#   https://api.cloudflare.com/client/v4/accounts/<id>/ai/models/search
+# The lane's transform keeps only the GPT-OSS entries from that catalogue.
+connection:
+  base_url: https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1
+  default_path: /responses
+
+# Same in-band quota declaration as the chat lane: Workers AI has no keyed
+# usage endpoint, and this lane's calls consume the same daily neuron pool
+# (a 429/3036 here means the daily free allocation is spent).
+quota:
+  probe: cloudflare_workers_ai
+  in_band: true
