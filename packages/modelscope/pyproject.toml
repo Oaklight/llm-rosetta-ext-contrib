@@ -24,7 +24,7 @@ package-dir = { "llm_rosetta_ext.modelscope" = "." }
 packages = ["llm_rosetta_ext.modelscope"]
 
 [tool.setuptools.package-data]
-"llm_rosetta_ext.modelscope" = ["llm/provider.yaml", "llm/quota.py", "plugin.yaml", "provider.yaml"]
+"llm_rosetta_ext.modelscope" = ["llm/provider.yaml", "llm/quota.py", "llm/transforms.py", "plugin.yaml", "provider.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
