@@ -16,7 +16,7 @@
 name: digitalocean--chat_completions
 model_type: llm
 format: chat_completions
-display_name: DigitalOcean Serverless Inference
+display_name: chat_completions
 
 connection:
   base_url: https://inference.do-ai.run/v1
