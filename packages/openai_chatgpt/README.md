@@ -20,7 +20,17 @@ pip install "git+https://github.com/Oaklight/llm-rosetta-ext-contrib@openai_chat
 
 No dated live record is in the tree; the date is the reading of 125 production requests 2026-10-11..2026-11-21 (#1660 usage evidence). `auth.py` is an OAuth exchange (`auth.kind == "oauth"`); `quota.py` carries the in-band `openai_codex` probe the leaf names.
 
-Quota probe status (2026-12-19): `quota.py` parses the Codex `wham/usage` reply defensively (non-numeric, non-finite and out-of-range values read as unknown, never as zero) and is covered by mocked tests only. A live check of whether the plan's OAuth token is accepted by `wham/usage` was **not run**: no ChatGPT credential was present in the shim store and no Codex CLI `auth.json` existed on the test host. The lane therefore stays `quota.in_band: true`; the endpoint is a documented best effort, not a verified one.
+Quota probe live check (2026-12-20, read-only GETs, one signed-in account on a production gateway; token values never logged): the plan's OAuth access token (audience `https://api.openai.com/v1`, scopes `chatgpt.tokens.use.direct email offline_access openid profile resource.invoke`, about 15 minutes of life) authenticates against `GET https://api.openai.com/v1/models` (200), but no usage endpoint accepts it:
+
+| Request | Result |
+| --- | --- |
+| `chatgpt.com/backend-api/wham/usage` (with and without Codex headers) | 401 `no_matching_rule` / `rejected_by_access_enforcement` |
+| `chatgpt.com/backend-api/codex/usage`, `/me`, `/accounts/check/v4-2023-04-27` | 401, same code |
+| `api.openai.com/v1/usage`, `/v1/me`, `/v1/organization/usage/completions` | 401 `no_matching_rule` |
+| `api.openai.com/v1/dashboard/billing/usage` | 401 `invalid_api_key` (the endpoint wants an API key) |
+| `api.openai.com/v1/wham/usage`, `/v1/codex/usage` | 404 |
+
+The access token carries no `chatgpt_account_id` (the `https://api.openai.com/auth` claim holds only `encrypted_auth_metadata` and `per_user_salt`; the ID token holds only `per_user_salt`), so `OpenAICodexProbe.headers()` returns no `chatgpt-account-id` header for this token. Conclusion: the app OAuth token cannot read plan quota, so `quota.in_band: true` stays and the lane has no polled allowance. Not tried: reading rate-limit response headers from an inference request (it would spend plan usage); the shipped probe remains the Codex `wham/usage` shape and is covered by mocked tests only.
 
 ## Credential
 
