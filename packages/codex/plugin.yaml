@@ -3,7 +3,7 @@ id: codex
 name: "Codex (ChatGPT plan)"
 version: 0.1.0
 maturity: experimental
-tags: ["tier:subscription", "auth:codex-cli"]
+tags: ["tier:subscription", "auth:device"]
 requires:
   surface: 1
   ir: 1

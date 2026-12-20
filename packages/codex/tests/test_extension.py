@@ -19,6 +19,6 @@ def test_lane_loads(register):  # noqa: F811
     assert shim.connection.base_url == "https://chatgpt.com/backend-api/codex"
     assert shim.connection.stream_required is True
     assert shim.connection.transport == "codex"
-    assert shim.auth is not None and shim.auth.kind == "oauth"
+    assert shim.auth is not None and shim.auth.kind == "device"
     assert [probe.id for probe in shim.quota_probes] == ["codex"]
     assert shim.quota.probe == "codex"

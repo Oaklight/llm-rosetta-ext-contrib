@@ -41,11 +41,14 @@ Codex app 会被拒绝的时候，它也恰好会被拒绝。
 
 ## 凭据处理
 
-- 来源：`$CODEX_HOME/auth.json`（默认 `~/.codex/auth.json`），即 Codex CLI 维护的文件。
-- **只读。** 本扩展从不写入、也从不刷新该文件。
-  刷新由 Codex CLI 负责，它持有轮换的 refresh token。
-- 过期：access token 过期时会抛出 setup 错误，提示你运行任意 Codex 命令或
-  `codex login`；它绝不会被静默刷新。
+- **面板登录（首选）。** 管理面板运行 Codex 设备授权流程（`auth.openai.com`，
+  使用 Codex CLI 的公开 client id）：面板显示验证码和
+  `https://auth.openai.com/codex/device`，在该页面批准后点击“完成登录”。
+  网关把自己的令牌按 provider 存放（权限 `0600`）并自行刷新，因此不会与
+  Codex CLI 争用轮换的 refresh token。`revoke` 会清除该记录。
+- **回退：Codex CLI 的文件** `$CODEX_HOME/auth.json`（默认 `~/.codex/auth.json`），
+  仅在本 lane 没有自己的登录记录时使用。它是**只读**的：从不写入、从不刷新
+  （refresh token 归 CLI 所有）。其中的令牌过期会抛出 setup 错误。
 - 形如 `OPENAI_API_KEY` 的 Codex 登录会被拒绝，并指向 API lane，
   因为本 lane 是为 ChatGPT plan 而设。
 - 除了作为 `Authorization` 请求头发往 `chatgpt.com` 之外，任何凭据都不会离开本机。
@@ -64,7 +67,7 @@ Codex app 会被拒绝的时候，它也恰好会被拒绝。
 - 此处的客户端版本常量（`0.179.0`）决定了请求画像的时间点；
   当它过旧时，模型列表可能缩减（后端会把较新的模型限制给较新的客户端）。
   当实机检查显示模型列表过时时，请更新它。
-- 如果 `~/.codex/auth.json` 不存在，则该 lane 不可用：
+- 既没有面板登录、也没有 `~/.codex/auth.json` 时，该 lane 不可用：
   网关会报告"需要登录"，并且不会发送任何内容。
 - 这不是受官方认可的集成。请像使用 ChatGPT plan 的其他方式一样使用它，并遵守 OpenAI 的条款。
 
@@ -72,7 +75,7 @@ Codex app 会被拒绝的时候，它也恰好会被拒绝。
 
 截至本次变更，尚未实机验证。在已有 Codex 登录的机器上验证：
 
-1. `codex login`（或确认 `codex whoami` 可用）。
+1. 在管理面板登录（或运行 `codex login`）。
 2. 在网关中配置本 lane，并发送一个流式请求。
 3. 检查 `/v1/models`（或管理面板）是否列出了你的 plan 的模型。
 4. 检查配额面板显示的窗口是否与 `codex` 自身一致。

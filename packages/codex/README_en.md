@@ -45,12 +45,16 @@ Request details:
 
 ## Credential handling
 
-- Source: `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`), the file the
-  Codex CLI maintains.
-- **Read-only.** This extension never writes, and never refreshes, that file.
-  Refresh belongs to the Codex CLI, which owns the rotating refresh token.
-- Expiry: an expired access token raises a setup error telling you to run any
-  Codex command or `codex login`; it is never silently refreshed.
+- **Panel sign-in (preferred).** The admin panel runs the Codex device flow
+  (`auth.openai.com`, the Codex CLI's public client id): it shows a code and
+  `https://auth.openai.com/codex/device`; approve there, then click *Complete
+  sign-in*. The gateway stores its own tokens (mode `0600`, per provider) and
+  refreshes them itself, so it never competes with a Codex CLI for the rotating
+  refresh token. `revoke` forgets that record.
+- **Fallback: the Codex CLI's file**, `$CODEX_HOME/auth.json` (default
+  `~/.codex/auth.json`), used only while the lane has no sign-in of its own.
+  It is **read-only**: never written, never refreshed (the CLI owns that
+  refresh token). An expired token there raises a setup error.
 - An `OPENAI_API_KEY`-shaped Codex sign-in is refused with a pointer to the
   API lane, because this lane exists for the ChatGPT plan.
 - No credential ever leaves the machine except as the `Authorization` header
@@ -71,7 +75,7 @@ change's author at evaluation time); see "Verification".
 - The client-version constant here (`0.179.0`) dates the request profile; when
   it is old, the models list may shrink (the backend gates newer models on a
   recent client). Bump it when a live check shows stale models.
-- If `~/.codex/auth.json` is absent, the lane is unavailable: the gateway
+- With neither a panel sign-in nor `~/.codex/auth.json`, the lane is unavailable: the gateway
   reports "sign-in required" and nothing is sent.
 - This is not an endorsed integration. Use it like you would any other use of
   your ChatGPT plan, within OpenAI's terms.
@@ -81,7 +85,7 @@ change's author at evaluation time); see "Verification".
 Not verified live as of this change. To verify on a machine with a Codex
 sign-in:
 
-1. `codex login` (or confirm `codex whoami` works).
+1. Sign in from the admin panel (or `codex login`).
 2. Configure this lane in the gateway and send one streaming request.
 3. Check `/v1/models` (or the admin panel) lists your plan's models.
 4. Check the quota panel shows the same windows as `codex` itself.
