@@ -8,7 +8,7 @@ requires:
   ir: 1
 provides:
   shims: [cloudflare_workers_ai--chat_completions]
-tags: ["tier:free", "tier:paid"]
+tags: ["tier:paid"]
 summary:
   en: "Cloudflare Workers AI chat on the OpenAI-compatible endpoint (API token plus account id)."
   zh: "Cloudflare Workers AI 聊天(OpenAI 兼容端点,需 API token 与账户 ID)。"
