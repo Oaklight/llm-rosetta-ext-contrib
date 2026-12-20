@@ -1,0 +1,16 @@
+# DigitalOcean Serverless Inference: rerank lane.
+#
+# Measured 2026-12-20 (model access key): POST /v1/rerank accepts the Cohere
+# request shape (``model``/``query``/``documents``) and answers
+# ``{"results": [{"index", "relevance_score"}], "usage": {"total_tokens": N}}``.
+# ``top_n`` was accepted but not honored (all documents were scored), so it is
+# not relied on.  The catalogue carries no type field; the transform keeps the
+# one reranker verified live.
+name: digitalocean--rerank
+model_type: rerank
+format: cohere
+display_name: DigitalOcean Serverless Inference (rerank)
+
+connection:
+  base_url: https://inference.do-ai.run/v1
+  default_path: /rerank

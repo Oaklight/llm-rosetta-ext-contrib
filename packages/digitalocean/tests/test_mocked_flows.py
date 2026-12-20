@@ -1,9 +1,9 @@
-"""Mocked flows for the shim: discovery, request/response, streaming, tools, errors, quota.
+"""Mocked flows for the shims: discovery, request/response, streaming, tools, errors, quota.
 
-No network.  The shim carries no custom code, so these tests drive the shared
-Chat Completions converter with DigitalOcean-shaped payloads and assert the
-declarations the shim makes (no model-list transform, no soft-error or
-error-class rules, no quota probe).
+No network.  The chat lane carries a model-list transform (the catalogue
+mixes chat with non-chat models) and an in-band quota probe; the lanes are
+driven with DigitalOcean-shaped payloads captured in the live probe of
+2026-12-20.
 """
 
 from __future__ import annotations
@@ -14,15 +14,21 @@ import pytest
 
 from llm_rosetta import get_converter_for_provider
 from llm_rosetta.api import get_model_list_transform, get_shim
+from llm_rosetta.contracts.quota import QuotaProbeError
 
 SHIM = "digitalocean--chat_completions"
 
 # Shape of GET /v1/models (OpenAPI ``list_models_response``): object=list, data=[model].
+# Includes the non-chat ids observed live on 2026-12-20.
 MODELS_PAYLOAD = {
     "object": "list",
     "data": [
-        {"id": "llama3.3-70b-instruct", "object": "model", "owned_by": "digitalocean"},
-        {"id": "openai-gpt-oss-120b", "object": "model", "owned_by": "openai"},
+        {"id": "deepseek-v4.1-flash", "object": "model", "owned_by": "digitalocean"},
+        {"id": "all-mini-lm-l6-v2", "object": "model", "owned_by": "digitalocean"},
+        {"id": "bge-reranker-v2-m3", "object": "model", "owned_by": "digitalocean"},
+        {"id": "qwen3-embedding-0.6b", "object": "model", "owned_by": "digitalocean"},
+        {"id": "openai-gpt-image-2", "object": "model", "owned_by": "openai"},
+        {"id": "router:general", "object": "model", "owned_by": "digitalocean"},
     ],
 }
 
@@ -46,31 +52,35 @@ def conv():
     return get_converter_for_provider("chat_completions")
 
 
-# --- model discovery -------------------------------------------------------
+# --- model discovery --------------------------------------------------------
 
 
 def test_discovery_uses_the_openai_models_listing(_registered):
     shim = get_shim(SHIM)
     assert shim.connection.models_path == "/models"
-    # No vendor transform: the default OpenAI ``data[].id`` reading applies.
-    assert get_model_list_transform(SHIM) is None
-    ids = [m["id"] for m in MODELS_PAYLOAD["data"]]
-    assert ids == ["llama3.3-70b-instruct", "openai-gpt-oss-120b"]
 
 
-# --- request / response ----------------------------------------------------
+def test_model_list_transform_drops_known_non_chat_ids(_registered):
+    transform = get_model_list_transform(SHIM)
+    assert transform is not None
+    ids, upstream = transform(MODELS_PAYLOAD["data"])
+    assert ids == ["deepseek-v4.1-flash", "router:general"]
+    assert upstream == {}
+
+
+# --- request / response ------------------------------------------------------
 
 
 def test_request_round_trips_reasoning_and_tools(_registered, conv):
     body = {
-        "model": "openai-gpt-oss-120b",
+        "model": "deepseek-v4.1-flash",
         "messages": [{"role": "user", "content": "hi"}],
         "tools": [TOOL],
         "reasoning_effort": "high",
         "max_completion_tokens": 256,
     }
     out, warnings = conv.request_to_provider(conv.request_from_provider(body))
-    assert out["model"] == "openai-gpt-oss-120b"
+    assert out["model"] == "deepseek-v4.1-flash"
     assert out["reasoning_effort"] == "high"
     assert out["tools"][0]["function"]["name"] == "get_weather"
     assert warnings == []
@@ -80,7 +90,7 @@ def test_non_stream_response_with_reasoning_and_tool_call(_registered, conv):
     resp = {
         "id": "c1",
         "object": "chat.completion",
-        "model": "m",
+        "model": "deepseek-v4.1-flash",
         "choices": [
             {
                 "index": 0,
@@ -91,7 +101,7 @@ def test_non_stream_response_with_reasoning_and_tool_call(_registered, conv):
                     "reasoning_content": "thinking",
                     "tool_calls": [
                         {
-                            "id": "t1",
+                            "id": "zxe3xe3qc",
                             "type": "function",
                             "function": {
                                 "name": "get_weather",
@@ -108,13 +118,13 @@ def test_non_stream_response_with_reasoning_and_tool_call(_registered, conv):
     parts = ir["choices"][0]["message"]["content"]
     assert parts[0] == {"type": "reasoning", "reasoning": "thinking"}
     call = parts[1]
-    assert (call["tool_call_id"], call["tool_name"]) == ("t1", "get_weather")
+    assert (call["tool_call_id"], call["tool_name"]) == ("zxe3xe3qc", "get_weather")
     assert call["tool_input"] == {"city": "Lisbon"}
     assert ir["choices"][0]["finish_reason"] == {"reason": "tool_calls"}
     assert ir["usage"]["total_tokens"] == 7
 
 
-# --- streaming -------------------------------------------------------------
+# --- streaming ---------------------------------------------------------------
 
 
 def _chunk(delta, finish=None, **extra):
@@ -136,7 +146,7 @@ def test_stream_text_reasoning_and_tool_call_events(_registered, conv):
                 "tool_calls": [
                     {
                         "index": 0,
-                        "id": "t1",
+                        "id": "zxe3xe3qc",
                         "type": "function",
                         "function": {"name": "get_weather", "arguments": '{"city"'},
                     }
@@ -144,11 +154,15 @@ def test_stream_text_reasoning_and_tool_call_events(_registered, conv):
             }
         ),
         _chunk({"tool_calls": [{"index": 0, "function": {"arguments": ':"Lisbon"}'}}]}),
-        _chunk(
-            {},
-            "tool_calls",
-            usage={"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3},
-        ),
+        _chunk({}, "tool_calls"),
+        # DigitalOcean sends the usage on a final chunk with an empty choices
+        # array, after the finish chunk (observed 2026-12-20).
+        {
+            "id": "c",
+            "model": "m",
+            "choices": [],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3},
+        },
     ]
     events = [e for ch in chunks for e in conv.stream_response_from_provider(ch, ctx)]
     types = [e["type"] for e in events]
@@ -159,32 +173,85 @@ def test_stream_text_reasoning_and_tool_call_events(_registered, conv):
     )
     assert json.loads(args) == {"city": "Lisbon"}
     start = next(e for e in events if e["type"] == "tool_call_start")
-    assert (start["tool_call_id"], start["tool_name"]) == ("t1", "get_weather")
+    assert (start["tool_call_id"], start["tool_name"]) == ("zxe3xe3qc", "get_weather")
     finish = next(e for e in events if e["type"] == "finish")
     assert finish["finish_reason"] == {"reason": "tool_calls"}
     usage = next(e for e in events if e["type"] == "usage")
     assert usage["usage"]["total_tokens"] == 3
 
 
-# --- errors ----------------------------------------------------------------
+# --- errors ------------------------------------------------------------------
 
 
 def test_status_mapping_is_left_to_the_gateway_defaults(_registered):
     """The shim declares no soft-error or error-class rule.
 
-    Real HTTP errors (401, 429, 5xx) carry a non-2xx status that the gateway
-    maps itself; a vendor rule exists only for a 200-with-error or an
-    ambiguous 403, and DigitalOcean documents neither.
+    Real HTTP errors (401, 403, 404, 429, 5xx) carry a non-2xx status that
+    the gateway maps itself.  A vendor rule exists only for a 200-with-error
+    or an ambiguous status, and DigitalOcean does neither (verified live
+    2026-12-20: 401/403/404 bodies, no 200-with-error observed).
     """
     shim = get_shim(SHIM)
     assert shim.soft_error_patterns == ()
     assert shim.error_class_rules == ()
 
 
-# --- quota -----------------------------------------------------------------
+# --- quota -------------------------------------------------------------------
 
 
-def test_quota_is_unsupported(_registered):
+def test_quota_is_in_band_only(_registered):
     shim = get_shim(SHIM)
-    assert shim.quota is None
-    assert shim.quota_probes == ()
+    assert shim.quota is not None
+    assert shim.quota.in_band is True
+    assert shim.quota.probe == "digitalocean"
+
+
+def test_quota_probe_classifies_429(_registered):
+    from llm_rosetta.api import get_shim as _get
+
+    shim = _get(SHIM)
+    probe = next(p for p in shim.quota_probes if p.id == "digitalocean")
+    signal = probe.inband(429, {"error": {"message": "rate limited"}})
+    assert signal is not None
+    assert signal.cooldown_seconds == 60
+    assert probe.inband(403, {"error": {"message": "tier"}}) is None
+    assert probe.inband(401, None) is None
+    assert probe.match("https://inference.do-ai.run/v1") == ""
+    assert probe.match("https://example.com") is None
+    with pytest.raises(QuotaProbeError):
+        probe.parse({"whatever": True})
+
+
+# --- embeddings lane ----------------------------------------------------------
+
+
+def test_embeddings_lane_registered(_registered):
+    shim = get_shim("digitalocean--embedding")
+    assert shim.model_type == "embeddings"
+    assert shim.format == "openai"
+    assert shim.connection.base_url == "https://inference.do-ai.run/v1"
+    assert shim.connection.default_path == "/embeddings"
+
+
+def test_embeddings_model_list_transform(_registered):
+    transform = get_model_list_transform("digitalocean--embedding")
+    ids, upstream = transform(MODELS_PAYLOAD["data"])
+    assert ids == ["all-mini-lm-l6-v2", "qwen3-embedding-0.6b"]
+    assert upstream == {}
+
+
+# --- rerank lane --------------------------------------------------------------
+
+
+def test_rerank_lane_registered(_registered):
+    shim = get_shim("digitalocean--rerank")
+    assert shim.model_type == "rerank"
+    assert shim.format == "cohere"
+    assert shim.connection.default_path == "/rerank"
+
+
+def test_rerank_model_list_transform(_registered):
+    transform = get_model_list_transform("digitalocean--rerank")
+    ids, upstream = transform(MODELS_PAYLOAD["data"])
+    assert ids == ["bge-reranker-v2-m3"]
+    assert upstream == {}
