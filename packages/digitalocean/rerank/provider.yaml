@@ -9,7 +9,7 @@
 name: digitalocean--rerank
 model_type: rerank
 format: cohere
-display_name: DigitalOcean Serverless Inference (rerank)
+display_name: rerank
 
 connection:
   base_url: https://inference.do-ai.run/v1

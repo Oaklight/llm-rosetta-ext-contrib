@@ -30,7 +30,7 @@
 name: digitalocean--messages
 model_type: llm
 format: messages
-display_name: DigitalOcean Serverless Inference (Messages)
+display_name: messages
 
 # The messages url_template is {base_url}/v1/messages; the gateway strips the
 # duplicated /v1 from the group base_url (.../v1), so requests land on

@@ -9,7 +9,7 @@
 name: digitalocean--embedding
 model_type: embeddings
 format: openai
-display_name: DigitalOcean Serverless Inference (embeddings)
+display_name: embeddings
 
 connection:
   base_url: https://inference.do-ai.run/v1
