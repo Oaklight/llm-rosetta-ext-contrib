@@ -1,0 +1,38 @@
+# GitHub Copilot — the native model plane and account control reads.
+#
+# Model traffic goes to https://api.githubcopilot.com with the short-lived
+# Copilot bearer token that auth.py exchanges from a GitHub token.  The GitHub
+# token itself (device sign-in or an operator-supplied GITHUB_COPILOT_TOKEN)
+# is kept for the account plane (api.github.com/copilot_internal/user), which
+# refuses the Copilot token.
+#
+# The static headers reproduce the editor fingerprint the Copilot endpoints
+# expect (values from copilot-api 0.26.7).  The gateway's `request_header`
+# mints a fresh x-request-id per upstream request; `auth.py` supplies the
+# Authorization bearer token.
+#
+# Two per-request headers in copilot-api (`X-Initiator` and
+# `Copilot-Vision-Request`) depend on the request body and are not available
+# through the static connection block; see README.md for the caveat.
+group: github_copilot
+group_label: GitHub Copilot
+logo: https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/githubcopilot.svg
+
+connection:
+  base_url: https://api.githubcopilot.com
+  models_path: https://api.githubcopilot.com/models
+  # An existing GitHub token is an *input* to auth.py (consumes_key = True):
+  # it is exchanged for a Copilot token and never sent to the model plane.
+  api_key_env: GITHUB_COPILOT_TOKEN
+  # Copilot tokens are short-lived.  auth.py's next_refresh_at() supplies the
+  # deadline from the token answer; this interval is the fallback cap.
+  token_refresh_interval: 1800
+  request_header: x-request-id
+  headers:
+    copilot-integration-id: vscode-chat
+    editor-version: vscode/1.104.3
+    editor-plugin-version: copilot-chat/0.26.7
+    user-agent: GitHubCopilotChat/0.26.7
+    openai-intent: conversation-panel
+    x-github-api-version: "2025-04-01"
+    x-vscode-user-agent-library-version: electron-fetch

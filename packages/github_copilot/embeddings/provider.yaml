@@ -1,0 +1,21 @@
+# GitHub Copilot — embeddings lane.
+#
+# The Copilot model plane serves OpenAI-style embeddings at `/embeddings`
+# (not the catalog default `/v1/embeddings`).  The live probe on 2026-12-19:
+# a string `input` was refused (HTTP 400 "Bad Request") while an array input
+# plus `dimensions: 64` answered 200 with `data[0].embedding` of length 64;
+# the response carries only `data` and `usage` (no top-level `object`/`model`).
+# Core's OpenAI embedding converter normalizes a string input to a list and
+# fills the response envelope, so this lane is usable with the standard
+# `embeddings` client shape.
+name: github_copilot--embedding
+model_type: embeddings
+format: openai
+display_name: GitHub Copilot (embeddings)
+hint_msg:
+  en: "GitHub Copilot embeddings. Send `input` as an array (the Copilot endpoint refuses a plain string); `text-embedding-3-small` and `text-embedding-3-small-inference` answered 200 in the live probe, with `dimensions` supported."
+  zh: "GitHub Copilot embeddings。请将 `input` 作为数组发送（Copilot 端点拒绝纯字符串）；实测 `text-embedding-3-small` 与 `text-embedding-3-small-inference` 返回 200，支持 `dimensions`。"
+
+connection:
+  # Catalog default for openai embeddings is /v1/embeddings; Copilot's is /embeddings.
+  default_path: /embeddings
