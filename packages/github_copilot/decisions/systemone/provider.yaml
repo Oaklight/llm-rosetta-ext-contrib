@@ -8,7 +8,7 @@
 name: github_copilot--systemone
 model_type: decisions
 format: systemone
-display_name: GitHub Copilot (System One Decisions)
+display_name: systemone
 hint_msg:
   en: "GitHub Copilot decision models on the System One wire format (`POST /v1/systemone`), using the account's Copilot token. Results are probabilistic typed answers, not chat completions."
   zh: "GitHub Copilot 决策模型，使用 System One 线格式（`POST /v1/systemone`），以账号的 Copilot 令牌认证。返回的是概率化类型化答案，不是聊天补全。"
