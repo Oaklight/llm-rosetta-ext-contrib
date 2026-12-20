@@ -1,4 +1,4 @@
-"""Write the extension table of README.md from the manifest files.
+"""Write the extension table of README_en.md and README_zh.md from the manifest files.
 
 The table sits between ``<!-- extensions:start -->`` and
 ``<!-- extensions:end -->``.  ``python scripts/gen_readme_table.py`` rewrites
@@ -66,17 +66,26 @@ def rewrite(text: str) -> str:
     return text[: start + len(START)] + "\n" + table() + "\n" + text[end:]
 
 
+READMES = ("README_en.md", "README_zh.md")
+
+
 def main(argv: list[str]) -> int:
-    readme = ROOT / "README.md"
-    current = readme.read_text(encoding="utf-8")
-    updated = rewrite(current)
-    if "--check" in argv:
-        if updated != current:
-            print("README.md extension table is stale: run scripts/gen_readme_table.py")
-            return 1
-        return 0
-    readme.write_text(updated, encoding="utf-8")
-    return 0
+    """Rewrite (or ``--check``) the table in both language READMEs.
+
+    ``README.md`` is a symlink to ``README_en.md``, so it is not listed.
+    """
+    stale = False
+    for name in READMES:
+        readme = ROOT / name
+        current = readme.read_text(encoding="utf-8")
+        updated = rewrite(current)
+        if "--check" in argv:
+            if updated != current:
+                print(f"{name} extension table is stale: run scripts/gen_readme_table.py")
+                stale = True
+        elif updated != current:
+            readme.write_text(updated, encoding="utf-8")
+    return 1 if stale else 0
 
 
 if __name__ == "__main__":

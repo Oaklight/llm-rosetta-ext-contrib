@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 #: Paths whose change cannot change an extension's behaviour.
-DOC_ONLY = ("README.md", "CONTRIBUTING.md", "AGENTS.md", "docs/", "skills/", "LICENSE")
+DOC_ONLY = ("README.md", "README_en.md", "README_zh.md", "CONTRIBUTING.md", "AGENTS.md", "docs/", "skills/", "LICENSE")
 
 
 def all_ids(root: Path = ROOT) -> list[str]:
