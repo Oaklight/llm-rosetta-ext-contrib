@@ -1,0 +1,50 @@
+# Cloudflare Workers AI — Decisions lane (Clef).
+#
+# Clef is Cloudflare's decision model family (@cf/cloudflare/clef, verified live
+# 2026-12-20; clef-2 / clef-flash / clef-omni exist but are not served by this
+# lane — see README).  It speaks the TypeSafe System One wire format, which is
+# what the core's ``systemone`` decision format converts to and from, so no
+# dialect shim is needed: the endpoint IS a System One endpoint.
+#
+# Verified live 2026-12-20 with a Workers Free plan token:
+#   POST https://api.cloudflare.com/client/v4/accounts/<account>/ai/run/@cf/cloudflare/clef
+#   {"model": "clef", "state": "...", "questions": {...}}
+# answers 200 with
+#   {"result": {"model": "clef", "answers": {...}, "usage": {"input_tokens": N, "output_tokens": 0}}, "success": true, ...}
+# Question types accepted: noul, choice, score (anything else -> HTTP 400, code 5006).
+# The body's ``model`` field must match ^\s*(clef|clef-flash)\s*$ on this route
+# (or ^\s*(clef-2)\s*$ on the clef-2 route, etc.) — the catalogue id
+# ``@cf/cloudflare/clef`` is rejected with HTTP 400. The model-list transform
+# therefore advertises an upstream_map entry; configure the lane with the
+# upstream model ``clef`` (the bulk-add path does this from the map).
+#
+# NOTE: unlike the OpenAI-compatible lanes, this base_url has NO /ai/v1
+# suffix — the decision endpoint is the native /ai/run route.  The account id
+# is part of the URL, exactly like the other lanes: replace ACCOUNT_ID.
+name: cloudflare_workers_ai--clef
+model_type: decisions
+format: systemone
+display_name: Cloudflare Workers AI (Clef decisions)
+hint_msg:
+  en: "Clef decision model on Workers AI via the native /ai/run route (System One wire format). Question types: noul, choice, score. The only decision-family lane; the response arrives inside Cloudflare's result envelope (see README)."
+  zh: "经原生 /ai/run 路由、原生 System One 线格式的 Workers AI Clef 决策模型。支持 noul/choice/score 三种问题类型。本扩展唯一的决策通道；响应带 Cloudflare result 信封（见 README）。"
+
+connection:
+  base_url: https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai
+  default_path: /run/@cf/cloudflare/clef
+
+# Same in-band quota declaration as the other lanes: decisions spend the same
+# daily neuron pool, and a 429 with code 3036 means it is spent.
+quota:
+  probe: cloudflare_workers_ai
+  in_band: true
+
+# Same classification rules as the chat lane, verified against the same
+# envelope: 3023 (403, account blocked) is a credential problem; 5035 (403,
+# model needs Workers Paid) is a request problem. 5036/5006 (400) are
+# malformed input and stay request errors by default.
+error_class_rules:
+  - pattern: '"code":\s*3023\b'
+    class: credential
+  - pattern: '"code":\s*5035\b'
+    class: request

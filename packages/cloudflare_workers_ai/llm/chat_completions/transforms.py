@@ -26,10 +26,15 @@ from llm_rosetta.contracts.transform import (
 CHAT_TASK = "Text Generation"
 
 
+# The Clef decision models are catalogued as ``Text Generation`` but only the
+# native decision route can serve them; a chat call to one always fails 400.
+_DECISION_PREFIX = "@cf/cloudflare/clef"
+
+
 def model_list_transform(
     entries: list[dict[str, Any]],
 ) -> tuple[list[str], dict[str, str]]:
-    """Keep the text-generation models.
+    """Keep the text-generation models (minus the Clef decision family).
 
     Args:
         entries: Search entries (the ``result`` list).
@@ -39,13 +44,16 @@ def model_list_transform(
         models (``require_workers_paid`` in ``properties``) are kept: the
         property cannot be mapped onto the picker, and paid accounts need
         them.  Free-plan callers see them fail with HTTP 403 / code 5035.
+        Clef decision models are excluded: they only serve the decision
+        route, which the ``cloudflare_workers_ai--clef`` lane targets.
     """
     ids = []
     for m in entries:
         task = m.get("task")
         task_name = task.get("name") if isinstance(task, dict) else task
-        if task_name == CHAT_TASK and m.get("name"):
-            ids.append(m["name"])
+        name = m.get("name")
+        if task_name == CHAT_TASK and name and not name.startswith(_DECISION_PREFIX):
+            ids.append(name)
     return ids, {}
 
 

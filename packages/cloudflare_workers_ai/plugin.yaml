@@ -11,7 +11,8 @@ provides:
     - cloudflare_workers_ai--chat_completions
     - cloudflare_workers_ai--embeddings
     - cloudflare_workers_ai--open_responses
-tags: ["tier:paid"]
+    - cloudflare_workers_ai--clef
+tags: ["tier:paid", "cap:decision"]
 summary:
-  en: "Cloudflare Workers AI: chat, embeddings and (GPT-OSS only) Responses on the OpenAI-compatible endpoint, plus a search-based model catalogue and an in-band quota signal for the daily free allocation."
-  zh: "Cloudflare Workers AI:基于 OpenAI 兼容端点的 chat、embeddings 与(仅 GPT-OSS)Responses,附搜索式模型目录与每日免费额度的带内配额信号。"
+  en: "Cloudflare Workers AI: chat, embeddings and (GPT-OSS only) Responses on the OpenAI-compatible endpoint, a Clef decision lane on the native System One-format route, plus a search-based model catalogue and an in-band quota signal for the daily free allocation."
+  zh: "Cloudflare Workers AI:基于 OpenAI 兼容端点的 chat、embeddings 与(仅 GPT-OSS)Responses,外加原生 System One 格式 Clef 决策通道,附搜索式模型目录与每日免费额度的带内配额信号。"
