@@ -24,7 +24,7 @@ package-dir = { "llm_rosetta_ext.qwen" = "." }
 packages = ["llm_rosetta_ext.qwen"]
 
 [tool.setuptools.package-data]
-"llm_rosetta_ext.qwen" = ["llm/provider.yaml", "llm/transforms.py", "plugin.yaml", "provider.yaml"]
+"llm_rosetta_ext.qwen" = ["README_en.md", "README_zh.md", "llm/provider.yaml", "llm/transforms.py", "plugin.yaml", "provider.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

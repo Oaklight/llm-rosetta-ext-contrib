@@ -24,7 +24,7 @@ package-dir = { "llm_rosetta_ext.siliconflow" = "." }
 packages = ["llm_rosetta_ext.siliconflow"]
 
 [tool.setuptools.package-data]
-"llm_rosetta_ext.siliconflow" = ["embeddings/provider.yaml", "embeddings/transforms.py", "llm/provider.yaml", "llm/transforms.py", "plugin.yaml", "provider.yaml", "rerank/provider.yaml", "rerank/transforms.py"]
+"llm_rosetta_ext.siliconflow" = ["README_en.md", "README_zh.md", "embeddings/provider.yaml", "embeddings/transforms.py", "llm/provider.yaml", "llm/transforms.py", "plugin.yaml", "provider.yaml", "rerank/provider.yaml", "rerank/transforms.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -22,7 +22,7 @@ package-dir = { "llm_rosetta_ext.llm7" = "." }
 packages = ["llm_rosetta_ext.llm7"]
 
 [tool.setuptools.package-data]
-"llm_rosetta_ext.llm7" = ["assets/llm7.png", "plugin.yaml", "provider.yaml", "llm/provider.yaml", "llm/transforms.py"]
+"llm_rosetta_ext.llm7" = ["README_en.md", "README_zh.md", "assets/llm7.png", "plugin.yaml", "provider.yaml", "llm/provider.yaml", "llm/transforms.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

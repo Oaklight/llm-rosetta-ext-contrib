@@ -22,7 +22,7 @@ package-dir = { "llm_rosetta_ext.ovhcloud" = "." }
 packages = ["llm_rosetta_ext.ovhcloud"]
 
 [tool.setuptools.package-data]
-"llm_rosetta_ext.ovhcloud" = ["plugin.yaml", "provider.yaml", "llm/provider.yaml", "llm/transforms.py"]
+"llm_rosetta_ext.ovhcloud" = ["README_en.md", "README_zh.md", "plugin.yaml", "provider.yaml", "llm/provider.yaml", "llm/transforms.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

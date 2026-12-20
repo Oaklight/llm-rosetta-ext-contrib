@@ -24,7 +24,7 @@ package-dir = { "llm_rosetta_ext.zhipu" = "." }
 packages = ["llm_rosetta_ext.zhipu"]
 
 [tool.setuptools.package-data]
-"llm_rosetta_ext.zhipu" = ["embeddings/provider.yaml", "llm/provider.yaml", "llm/transforms.py", "plugin.yaml", "provider.yaml", "rerank/provider.yaml"]
+"llm_rosetta_ext.zhipu" = ["README_en.md", "README_zh.md", "embeddings/provider.yaml", "llm/provider.yaml", "llm/transforms.py", "plugin.yaml", "provider.yaml", "rerank/provider.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

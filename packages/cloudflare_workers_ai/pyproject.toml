@@ -21,7 +21,7 @@ package-dir = { "llm_rosetta_ext.cloudflare_workers_ai" = "." }
 packages = ["llm_rosetta_ext.cloudflare_workers_ai"]
 
 [tool.setuptools.package-data]
-"llm_rosetta_ext.cloudflare_workers_ai" = [
+"llm_rosetta_ext.cloudflare_workers_ai" = ["README_en.md", "README_zh.md", 
     "decisions/provider.yaml",
     "decisions/transforms.py",
     "embeddings/provider.yaml",

@@ -25,7 +25,7 @@ package-dir = { "llm_rosetta_ext.openai_chatgpt" = "." }
 packages = ["llm_rosetta_ext.openai_chatgpt"]
 
 [tool.setuptools.package-data]
-"llm_rosetta_ext.openai_chatgpt" = ["plugin.yaml", "provider.yaml", "llm/provider.yaml", "llm/*.py"]
+"llm_rosetta_ext.openai_chatgpt" = ["README_en.md", "README_zh.md", "plugin.yaml", "provider.yaml", "llm/provider.yaml", "llm/*.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

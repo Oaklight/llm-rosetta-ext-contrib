@@ -24,7 +24,7 @@ package-dir = { "llm_rosetta_ext.moonshot" = "." }
 packages = ["llm_rosetta_ext.moonshot"]
 
 [tool.setuptools.package-data]
-"llm_rosetta_ext.moonshot" = ["llm/provider.yaml", "llm/transforms.py", "plugin.yaml", "provider.yaml"]
+"llm_rosetta_ext.moonshot" = ["README_en.md", "README_zh.md", "llm/provider.yaml", "llm/transforms.py", "plugin.yaml", "provider.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
