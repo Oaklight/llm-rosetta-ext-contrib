@@ -2,7 +2,7 @@
 id: modelscope
 name: ModelScope
 version: 0.5.3
-maturity: experimental
+maturity: beta
 tags: ["tier:paid"]
 requires:
   surface: 1
@@ -10,6 +10,8 @@ requires:
 provides:
   shims:
     - modelscope--chat_completions
+    - modelscope--messages
+    - modelscope--open_responses
 summary:
   en: "ModelScope API-Inference: Alibaba's model hub behind an OpenAI-compatible gateway."
   zh: "ModelScope API-Inference:阿里模型社区的 OpenAI 兼容推理网关。"
