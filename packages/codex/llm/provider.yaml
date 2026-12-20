@@ -8,7 +8,7 @@
 name: codex--open_responses
 model_type: llm
 format: open_responses
-display_name: Codex (ChatGPT plan)
+display_name: open_responses
 hint_msg:
   en: "Codex plan lane over the same backend the Codex CLI uses. Requires a Codex sign-in on this host (run `codex login`). Quota counts against the same plan windows the Codex CLI sees. Undocumented surface; may change or refuse at any time."
   zh: "Codex 套餐通道，走与 Codex CLI 相同的后端。需要本机已登录 Codex（先运行 `codex login`）。额度消耗计入 Codex CLI 看到的同一套餐窗口。该接口未官方公布，可能随时变更或被拒绝。"
