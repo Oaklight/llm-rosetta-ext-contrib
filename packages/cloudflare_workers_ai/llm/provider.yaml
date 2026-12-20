@@ -1,0 +1,24 @@
+name: cloudflare_workers_ai--chat_completions
+model_type: llm
+format: chat_completions
+display_name: Cloudflare Workers AI
+
+# Documented (developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility):
+# the base URL carries the account id, auth is ``Authorization: Bearer <token>``,
+# model ids look like ``@cf/meta/llama-3.1-8b-instruct``.  The gateway does not
+# expand a placeholder, so the operator replaces ``ACCOUNT_ID`` in the
+# provider's base_url.  Model discovery is
+# ``GET /accounts/{id}/ai/models/search`` (outside ``/ai/v1``); set the
+# provider's models_path to that full URL and the transform keeps the
+# text-generation models.
+connection:
+  base_url: https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1
+
+# Workers AI answers a missing or invalid token with a Cloudflare envelope
+# (``{"success": false, "errors": [{"code": ...}]}``); 3036 is the daily free
+# allocation (HTTP 429) and 5035 a model that needs the Workers Paid plan (403).
+error_class_rules:
+  - pattern: '"code":\s*(3023|3036)\b'
+    class: credential
+  - pattern: '"code":\s*5035\b'
+    class: request

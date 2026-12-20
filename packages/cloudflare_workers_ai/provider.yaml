@@ -1,0 +1,17 @@
+# Cloudflare Workers AI: serverless GPU inference on an OpenAI-compatible
+# endpoint.  Every lane needs two facts from the operator: an API token
+# (``Workers AI - Read`` and ``Workers AI - Edit``) and the account id, which is
+# part of the URL.
+group: cloudflare_workers_ai
+group_label: Cloudflare Workers AI
+logo: https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@latest/icons/workersai.svg
+
+connection:
+  api_key_env: CLOUDFLARE_API_TOKEN
+
+fields:
+  - key: account_id
+    label: Account ID
+    placeholder: 023e105f4ecef8ad9ca31a8372d0c353
+    help: The Cloudflare account id.  It is part of the base URL (https://api.cloudflare.com/client/v4/accounts/<account id>/ai/v1); set the provider's base_url with it.
+    required: true

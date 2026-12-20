@@ -1,0 +1,14 @@
+# One manifest per extension folder; the schema is contracts/extension_manifest.schema.json.
+id: cloudflare_workers_ai
+name: "Cloudflare Workers AI"
+version: 0.1.0
+maturity: experimental
+requires:
+  surface: 1
+  ir: 1
+provides:
+  shims: [cloudflare_workers_ai--chat_completions]
+tags: ["tier:paid"]
+summary:
+  en: "Cloudflare Workers AI chat on the OpenAI-compatible endpoint (API token plus account id)."
+  zh: "Cloudflare Workers AI 聊天(OpenAI 兼容端点,需 API token 与账户 ID)。"
