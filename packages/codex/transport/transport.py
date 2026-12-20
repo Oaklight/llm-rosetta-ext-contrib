@@ -204,6 +204,66 @@ class CodexTransport(UpstreamTransport):
             return _BufferedStream(status, raw_error or b"")
         return _SSEStream(resp, status)
 
+    # -- connectivity test -----------------------------------------------
+    def _probe_blocking(self, provider_info) -> dict[str, Any]:
+        headers = self._headers(provider_info, None)
+        headers["accept"] = "application/json"
+        headers.pop("content-type", None)
+        version = headers.get("version") or headers.get("Version") or ""
+        base = str(getattr(provider_info, "base_url", "") or "").rstrip("/")
+        url = f"{base}/models" + (f"?client_version={version}" if version else "")
+        request = urllib.request.Request(url, headers=headers, method="GET")
+        try:
+            resp = _open(request, min(self.timeout, 20.0))
+        except urllib.error.HTTPError as exc:
+            status = exc.code
+            body = exc.read(2000) if hasattr(exc, "read") else b""
+            detail = body.decode("utf-8", "replace")[:160]
+            return {
+                "transport": "codex",
+                "reachable": True,
+                "ok": False,
+                "needs_sign_in": status in (401, 403),
+                "error": f"the Codex backend answered HTTP {status}"
+                + (f": {detail}" if detail else ""),
+            }
+        except Exception as exc:  # noqa: BLE001 - a failed probe is a result
+            return {
+                "transport": "codex",
+                "reachable": False,
+                "ok": False,
+                "error": f"the Codex backend is unreachable: {exc}",
+            }
+        try:
+            raw = _read_capped(resp, 1_000_000)
+        finally:
+            resp.close()
+        count = None
+        try:
+            doc = json.loads(raw)
+            models = doc.get("models") if isinstance(doc, dict) else None
+            count = len(models) if isinstance(models, list) else None
+        except ValueError:
+            pass
+        result: dict[str, Any] = {
+            "transport": "codex",
+            "reachable": True,
+            "ok": True,
+            "agent": {"name": "Codex backend", "version": version or None},
+        }
+        if count is not None:
+            result["models"] = count
+        return result
+
+    async def probe_provider(self, provider_info) -> dict[str, Any]:
+        """Check the credential against the Codex models listing.
+
+        The lane is not served by the host's HTTP client (it needs the account
+        header), so the admin panel's Test asks the transport instead.  The
+        listing is read-only and spends no plan usage.
+        """
+        return await asyncio.to_thread(self._probe_blocking, provider_info)
+
     async def close(self) -> None:
         return None
 

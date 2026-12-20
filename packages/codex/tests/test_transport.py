@@ -164,3 +164,55 @@ def test_error_status_is_returned_not_raised(monkeypatch):
     )
     assert result.status_code == 401
     assert b"nope" in result.raw_content
+
+
+class _ProbeProvider(_Provider):
+    base_url = "https://chatgpt.com/backend-api/codex"
+    extra_headers = {**_Provider.extra_headers, "version": "0.179.0"}
+
+
+def test_probe_reads_the_models_listing_with_the_account_header(monkeypatch):
+    seen = {}
+
+    def fake_open(req, timeout):
+        seen["url"] = req.full_url
+        seen["method"] = req.get_method()
+        seen["headers"] = {k.lower(): v for k, v in req.header_items()}
+        return _Resp(
+            200, body=json.dumps({"models": [{"slug": "a"}, {"slug": "b"}]}).encode()
+        )
+
+    monkeypatch.setattr(transport_module, "_open", fake_open)
+    result = asyncio.run(CodexTransport().probe_provider(_ProbeProvider()))
+    assert (
+        result["ok"] is True and result["reachable"] is True and result["models"] == 2
+    )
+    assert (
+        seen["url"]
+        == "https://chatgpt.com/backend-api/codex/models?client_version=0.179.0"
+    )
+    assert seen["method"] == "GET"
+    assert seen["headers"]["chatgpt-account-id"] == "acct-7"
+    assert "content-type" not in seen["headers"]
+
+
+def test_probe_reports_a_rejected_credential_as_needing_sign_in(monkeypatch):
+    import io
+    import urllib.error
+
+    def fake_open(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 401, "no", {}, io.BytesIO(b"denied"))
+
+    monkeypatch.setattr(transport_module, "_open", fake_open)
+    result = asyncio.run(CodexTransport().probe_provider(_ProbeProvider()))
+    assert result["ok"] is False and result["needs_sign_in"] is True
+    assert "401" in result["error"]
+
+
+def test_probe_reports_an_unreachable_host(monkeypatch):
+    def fake_open(req, timeout):
+        raise OSError("down")
+
+    monkeypatch.setattr(transport_module, "_open", fake_open)
+    result = asyncio.run(CodexTransport().probe_provider(_ProbeProvider()))
+    assert result["ok"] is False and result["reachable"] is False
