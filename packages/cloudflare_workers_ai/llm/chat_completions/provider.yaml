@@ -1,0 +1,41 @@
+name: cloudflare_workers_ai--chat_completions
+model_type: llm
+format: chat_completions
+display_name: Cloudflare Workers AI
+
+# Documented (developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility):
+# the base URL carries the account id, auth is ``Authorization: Bearer <token>``,
+# model ids look like ``@cf/meta/llama-3.1-8b-instruct``.  The gateway does not
+# expand a placeholder, so the operator replaces ``ACCOUNT_ID`` in the
+# provider's base_url.  Model discovery is
+# ``GET /accounts/{id}/ai/models/search`` (outside ``/ai/v1``); set the
+# provider's models_path to that full URL and the transform keeps the
+# text-generation models.  Verified live 2026-12-20: chat (stream and
+# non-stream), tool calls, and embeddings all answer 200; ``/ai/v1/models``
+# answers 405.
+connection:
+  base_url: https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1
+
+# Workers AI answers a missing or invalid token with a Cloudflare envelope
+# (``{"success": false, "errors": [{"code": ...}]}``).  Rules verified against
+# the errors reference (developers.cloudflare.com/workers-ai/platform/errors)
+# and live bodies 2026-12-20:
+#   3023 account blocked (403)            -> credential
+#   5035 model needs Workers Paid (403)   -> request
+# 3036 (429, daily free allocation of 10,000 neurons exhausted) is NOT a
+# credential problem; it is handled as an in-band quota signal by ``quota.py``.
+error_class_rules:
+  - pattern: '"code":\s*3023\b'
+    class: credential
+  - pattern: '"code":\s*5035\b'
+    class: request
+
+# There is no keyed usage endpoint for the remaining daily neurons (the
+# GraphQL analytics dataset answers "not authorized for that account" to a
+# Workers AI token with only Workers AI permissions).  The per-response
+# ``usage.neurons`` field is the only metered signal.  The probe is declared
+# in-band only: never polled, it only classifies a 429/3036 refusal as an
+# exhausted daily allowance.
+quota:
+  probe: cloudflare_workers_ai
+  in_band: true

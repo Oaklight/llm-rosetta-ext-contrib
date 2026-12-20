@@ -2,13 +2,16 @@
 id: cloudflare_workers_ai
 name: "Cloudflare Workers AI"
 version: 0.1.0
-maturity: experimental
+maturity: beta
 requires:
   surface: 1
   ir: 1
 provides:
-  shims: [cloudflare_workers_ai--chat_completions]
+  shims:
+    - cloudflare_workers_ai--chat_completions
+    - cloudflare_workers_ai--embeddings
+    - cloudflare_workers_ai--open_responses
 tags: ["tier:paid"]
 summary:
-  en: "Cloudflare Workers AI chat on the OpenAI-compatible endpoint (API token plus account id)."
-  zh: "Cloudflare Workers AI 聊天(OpenAI 兼容端点,需 API token 与账户 ID)。"
+  en: "Cloudflare Workers AI: chat, embeddings and (GPT-OSS only) Responses on the OpenAI-compatible endpoint, plus a search-based model catalogue and an in-band quota signal for the daily free allocation."
+  zh: "Cloudflare Workers AI:基于 OpenAI 兼容端点的 chat、embeddings 与(仅 GPT-OSS)Responses,附搜索式模型目录与每日免费额度的带内配额信号。"

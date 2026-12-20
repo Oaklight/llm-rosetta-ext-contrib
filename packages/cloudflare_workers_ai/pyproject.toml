@@ -21,7 +21,17 @@ package-dir = { "llm_rosetta_ext.cloudflare_workers_ai" = "." }
 packages = ["llm_rosetta_ext.cloudflare_workers_ai"]
 
 [tool.setuptools.package-data]
-"llm_rosetta_ext.cloudflare_workers_ai" = ["llm/provider.yaml", "llm/transforms.py", "plugin.yaml", "provider.yaml"]
+"llm_rosetta_ext.cloudflare_workers_ai" = [
+    "embeddings/provider.yaml",
+    "embeddings/transforms.py",
+    "llm/chat_completions/provider.yaml",
+    "llm/chat_completions/transforms.py",
+    "llm/open_responses/provider.yaml",
+    "llm/open_responses/transforms.py",
+    "plugin.yaml",
+    "provider.yaml",
+    "quota.py",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
