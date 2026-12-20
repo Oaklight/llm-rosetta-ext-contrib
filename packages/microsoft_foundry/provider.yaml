@@ -1,0 +1,7 @@
+# Vendor manifest: the defaults every microsoft_foundry shim shares.
+# A leaf inherits every field here and may override any of them.
+group: microsoft_foundry
+group_label: Microsoft Foundry
+
+connection:
+  api_key_env: AZURE_OPENAI_API_KEY

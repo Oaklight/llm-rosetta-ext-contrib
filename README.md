@@ -47,6 +47,7 @@ An id is looked up in this repository's latest release (`index.json`, written by
 | <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@latest/icons/kilocode.svg" alt="" width="20" height="20"> | [`kilo`](packages/kilo) | Kilo | shims `kilo--chat_completions` | beta | `tier:paid` |
 | <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@latest/icons/kilocode.svg" alt="" width="20" height="20"> | [`kilo_free`](packages/kilo_free) | Kilo (Free) | shims `kilo_free--chat_completions` | beta | `tier:free` |
 | — | [`llm7`](packages/llm7) | LLM7.io | shims `llm7--chat_completions` | beta | `tier:free` |
+| — | [`microsoft_foundry`](packages/microsoft_foundry) | Microsoft Foundry | shims `microsoft_foundry--chat_completions` | experimental | `tier:paid` |
 | <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/modelscope-color.svg" alt="" width="20" height="20"> | [`modelscope`](packages/modelscope) | ModelScope | shims `modelscope--chat_completions` | beta | `tier:paid` |
 | <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/moonshot.svg" alt="" width="20" height="20"> | [`moonshot`](packages/moonshot) | Moonshot | shims `moonshot--chat_completions` | stable | `tier:paid` |
 | <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/nvidia-color.svg" alt="" width="20" height="20"> | [`nvidia`](packages/nvidia) | NVIDIA | shims `nvidia--chat_completions` | beta | `tier:paid` |

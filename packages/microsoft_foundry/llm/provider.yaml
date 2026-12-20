@@ -1,0 +1,24 @@
+# microsoft_foundry--chat_completions: Chat Completions on the Azure OpenAI v1 route.
+#
+# Every Foundry / Azure OpenAI resource has its own host, so there is no default
+# base URL: the operator enters ``https://<resource>.openai.azure.com/openai/v1``
+# (``https://<resource>.services.ai.azure.com/openai/v1`` is accepted by the
+# service as well).  The v1 route is versioned implicitly: no ``api-version``.
+#
+# The ``model`` field carries the *deployment name*, not the base model id, and
+# ``GET /models`` on the v1 route is what the gateway reads for discovery.
+# Key auth uses the ``api-key`` header (documented in the v1 OpenAPI spec); a
+# Microsoft Entra token needs a ``Bearer`` header and is out of scope here.
+# A prompt the content filter refuses answers 400 with ``code: content_filter``;
+# a filtered completion ends with ``finish_reason: content_filter``.
+name: microsoft_foundry--chat_completions
+model_type: llm
+format: chat_completions
+display_name: Microsoft Foundry
+hint_msg:
+  en: "Base URL: https://<resource>.openai.azure.com/openai/v1 (your Foundry or Azure OpenAI resource). Model ids are your deployment names."
+  zh: "Base URL：https://<resource>.openai.azure.com/openai/v1（你的 Foundry 或 Azure OpenAI 资源）。模型 ID 为部署名称。"
+
+connection:
+  auth_header: api-key
+  models_path: /models
