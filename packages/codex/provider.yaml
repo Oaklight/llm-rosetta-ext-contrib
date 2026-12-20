@@ -10,4 +10,4 @@ group_label: Codex (ChatGPT plan)
 connection:
   # auth.py mints the access token from ~/.codex/auth.json; no
   # api_key_env is set on purpose — this lane takes no API key.
-logo: https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/codex-color.svg
+logo: https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/codex.svg
