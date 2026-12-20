@@ -4,7 +4,7 @@
 # part of the URL.
 group: cloudflare_workers_ai
 group_label: Cloudflare Workers AI
-logo: https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@latest/icons/workersai.svg
+logo: https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/workersai-color.svg
 
 connection:
   api_key_env: CLOUDFLARE_API_TOKEN
