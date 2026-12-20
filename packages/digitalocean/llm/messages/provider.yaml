@@ -1,0 +1,58 @@
+# DigitalOcean Serverless Inference: Messages lane (Anthropic-compatible).
+#
+# Measured 2026-12-20 (model access key): POST /v1/messages answers 200 in
+# the Anthropic Messages shape.  Streaming carries the standard event
+# sequence (message_start, content_block_start/delta/stop, message_delta,
+# message_stop).  Thinking blocks are emitted with an EMPTY signature
+# (non-stream) and ``"signature": ""`` on content_block_start (stream), so
+# ``unsigned_blocks: preserve`` keeps them in metadata instead of replaying
+# them as signed thinking.
+#
+# Auth: the messages format's anthropic credential scheme sends
+# ``x-api-key: <key>`` and ``anthropic-version: 2023-06-01``; both were
+# exercised live and answered 200.  A Bearer token also answers 200, but the
+# scheme default is kept.  ``anthropic-version`` is not required upstream
+# (a request without it answered 200); the scheme sends it regardless.
+#
+# Verified 200: mistral-3-14B, deepseek-v4.1-flash, openai-gpt-oss-120b,
+# glm-5.3-flash, kimi-k2.6, qwen3.8-max, minimax-m3.1-flash,
+# nemotron-3.5-super-vl.  anthropic-* and openai-gpt-4o-mini answer 403
+# (per-model tier gating, not account-wide).  Tool use works: tool_use /
+# tool_result round trips with 9-char call ids.  ``thinking:
+# {"type": "enabled"|"disabled"}`` is honoured (enabled -> thinking block,
+# disabled -> suppressed).  ``output_config.effort`` is accepted with 200;
+# its effect is not verified.
+#
+# Error envelope: ``{"error": {"message", "type"}, "request_id", "type":
+# "error", "source": "digitalocean"}`` for 400/403/404; 401 keeps the
+# vendor's ``{"id": "Unauthorized", "message": ...}`` shape.  No usage or
+# balance endpoint exists for a model access key, so quota is in-band only.
+name: digitalocean--messages
+model_type: llm
+format: messages
+display_name: DigitalOcean Serverless Inference (Messages)
+
+# The messages url_template is {base_url}/v1/messages; the gateway strips the
+# duplicated /v1 from the group base_url (.../v1), so requests land on
+# https://inference.do-ai.run/v1/messages.  Discovery uses the same /models
+# listing as the chat lane.
+connection:
+  models_path: /models
+
+reasoning:
+  # GLM-style gating: the endpoint honours the explicit toggle; there is no
+  # adaptive mode.  effort_field is named rather than omitted: an omitted one
+  # falls back to the loader's chat-completions default (reasoning_effort),
+  # which is not a Messages field.  output_config.effort answered 200 on
+  # probe; effect unverified.
+  thinking_modes:
+    enabled: enabled
+    disabled: disabled
+  effort_field: output_config.effort
+  # Thinking blocks come back with an empty signature; keep them as metadata
+  # rather than replaying them as signed thinking.
+  unsigned_blocks: preserve
+
+quota:
+  probe: digitalocean
+  in_band: true
