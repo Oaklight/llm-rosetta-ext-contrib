@@ -2,8 +2,8 @@
 id: modelscope
 name: ModelScope
 version: 0.5.3
-maturity: beta
-tags: ["tier:paid"]
+maturity: experimental
+tags: ["tier:free"]
 requires:
   surface: 1
   ir: 1
