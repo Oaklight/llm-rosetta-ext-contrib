@@ -1,0 +1,18 @@
+# GitHub Copilot — OpenAI Decisions lane (`/v1/decisions`).
+#
+# Live probe 2026-12-19: `POST /v1/decisions` with model
+# `gpt-6-luna-decisions`, `input` string and a `questions` array (type
+# `predicate` and `choice`) answered 200; the response echoed model
+# `gpt-6-luna` and `answers` as an array with `usage`.  Core's
+# `openai_decisions` decision format matches this wire shape.
+name: github_copilot--openai_decisions
+model_type: decisions
+format: openai_decisions
+display_name: GitHub Copilot (OpenAI Decisions)
+hint_msg:
+  en: "GitHub Copilot decision models on OpenAI's Decisions wire format (`POST /v1/decisions`), using the account's Copilot token. Results are probabilistic typed answers, not chat completions."
+  zh: "GitHub Copilot 决策模型，使用 OpenAI Decisions 线格式（`POST /v1/decisions`），以账号的 Copilot 令牌认证。返回的是概率化类型化答案，不是聊天补全。"
+
+connection:
+  # Endpoint path served by the model plane (not the embeddings/chat path).
+  default_path: /v1/decisions
