@@ -4,7 +4,7 @@
 name: modelscope--open_responses
 model_type: llm
 format: open_responses
-display_name: ModelScope (Responses)
+display_name: open_responses
 hint_msg:
   en: "OpenAI Responses API on API-Inference (POST /v1/responses). Verified 2026-12-20 on Qwen/Qwen3.8-27B: reasoning and message items, function_call, streaming."
 
