@@ -1,0 +1,13 @@
+# Codex (ChatGPT plan) — the Codex backend, as the Codex CLI reaches it.
+#
+# Requests go to the same endpoint the Codex CLI uses, with the same
+# credential the CLI keeps on disk (see auth.py): the official client's
+# public shape, not a reverse-engineered private API.  OpenAI does not
+# document this surface as a stable API for third parties; see README.md.
+group: codex
+group_label: Codex (ChatGPT plan)
+
+connection:
+  # auth.py mints the access token from ~/.codex/auth.json; no
+  # api_key_env is set on purpose — this lane takes no API key.
+logo: https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/codex.svg
