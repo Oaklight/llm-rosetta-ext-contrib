@@ -1,14 +1,15 @@
 # cloudflare_workers_ai
 
-Cloudflare Workers AI: serverless GPU inference on an OpenAI-compatible endpoint.
+Cloudflare Workers AI: serverless GPU inference on an OpenAI-compatible endpoint, plus a Clef decision-model lane on the native `/ai/run` route.
 
 | Provides |
 |---|
 | `cloudflare_workers_ai--chat_completions` — chat, tool calls, streaming |
 | `cloudflare_workers_ai--embeddings` — text embeddings |
 | `cloudflare_workers_ai--open_responses` — Responses API, GPT-OSS models only |
+| `cloudflare_workers_ai--clef` — Clef decision models (System One wire format) |
 
-Maturity: beta. Live verification: done 2026-12-20 (see below).
+Maturity: beta. Live verification: done 2026-12-20 (see below). The Clef decisions lane is experimental: the request path is verified live, the response path carries a known core limitation (see below).
 
 ## Setup
 
@@ -47,7 +48,7 @@ curl -s -o /dev/null -w '%{http_code}\n' \
 
 `200` means the token and account id match. Any other status means the pair or the token permissions need a second look; the response body carries Cloudflare's error code (see the Workers AI errors page).
 
-The account id is part of the URL, and the gateway does not expand placeholders in `base_url`. Each lane ships `https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1`; set the provider's `base_url` with your real account id. For model discovery, also set the provider's `models_path` to `https://api.cloudflare.com/client/v4/accounts/<id>/ai/models/search` (the chat, embeddings and Responses lanes all filter that catalogue; see below).
+The account id is part of the URL, and the gateway does not expand placeholders in `base_url`. The OpenAI-compatible lanes ship `https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1`; the decisions lane ships `https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai` (no `/ai/v1`). Set the provider's `base_url` with your real account id in each. For model discovery, also set the provider's `models_path` to `https://api.cloudflare.com/client/v4/accounts/<id>/ai/models/search` (the chat, embeddings and Responses lanes all filter that catalogue; see below).
 
 ## Live verification (2026-12-20)
 
@@ -91,8 +92,44 @@ Errors observed: `5006` (400, bad input), `5007` (400, no such model), `8007` (4
 | `cloudflare_workers_ai--chat_completions` | chat_completions | stream + non-stream, tool calls; repairs null assistant `content` |
 | `cloudflare_workers_ai--embeddings` | openai (embeddings) | Text Embeddings task only; multimodal embedding models rejected upstream |
 | `cloudflare_workers_ai--open_responses` | open_responses | GPT-OSS models only |
+| `cloudflare_workers_ai--clef` | systemone (decisions) | experimental; `@cf/cloudflare/clef` only; see *Decisions lane* below |
 
-Decisions: not applicable — Workers AI has no decision-style API; the nearest things (text classification, `@cf/baai/bge-reranker-base`) are not that format. Rerank: reachable only via the native `/ai/run` route in a Cloudflare-specific body shape, not via an OpenAI-shaped `/rerank`; no lane is declared.
+Rerank: reachable only via the native `/ai/run` route in a Cloudflare-specific body shape, not via an OpenAI-shaped `/rerank`; no lane is declared.
+
+## Decisions lane (`cloudflare_workers_ai--clef`)
+
+Workers AI serves Cloudflare's **Clef** decision models natively at `POST https://api.cloudflare.com/client/v4/accounts/<account>/ai/run/@cf/cloudflare/clef`. The wire format is the TypeSafe System One format — the same one the core's `systemone` decision format converts to and from — so the lane declares `format: systemone` and needs no dialect shim. Unlike the other lanes, the base URL has **no** `/ai/v1` suffix, and the account id placeholder works the same way. The route is the native path, not the OpenAI-compatible one: `/ai/v1/chat/completions` rejects decision bodies (it validates a `messages` array first).
+
+Question types (all verified live 2026-12-20):
+
+| Type | Criteria | Live result |
+|---|---|---|
+| `noul` | none needed | HTTP 200; answer carries `noul` probability (e.g. `0.99` urgent / `0.74`–`0.81` on low-severity states) |
+| `choice` | option→description map | HTTP 200; answer carries `choice`, per-option `probabilities`, `confidence` |
+| `score` | ordered list of level descriptions | HTTP 200; answer carries weighted `score`, `legend`, `probabilities` keyed by level index, `confidence` |
+
+Live evidence (2026-12-20, Workers Free plan, tiny inputs):
+
+| Call | Result |
+|---|---|
+| `POST .../ai/run/@cf/cloudflare/clef` (noul + choice + score in one body) | **200**, `usage: {input_tokens: 346, output_tokens: 0}` |
+| `POST .../ai/run/@cf/cloudflare/clef-2` (short selector `clef-2`) | **200** |
+| `POST .../ai/run/@cf/cloudflare/clef-omni` (short selector `clef-omni`) | **200** |
+| `POST .../ai/run/@cf/cloudflare/clef-flash` (short selector `clef-flash`) | **200** |
+| Same body to `/ai/v1/chat/completions` | **400** (`messages` required; the route validates the OpenAI shape before routing) |
+| `model: "@cf/cloudflare/clef"` in the body | **400** `code 5006` — the route requires the short selector (`^\s*(clef|clef-flash)\s*$` on this route; each variant route pins its own) |
+| Unknown question `type`, missing `criteria`, or any schema violation | **400** `code 5006` with a generic "required properties at '/' are 'model,state,questions'" message — the message does not name the actual offending field |
+| Paid-only model / account blocked / daily free allocation spent | not reachable from this account for Clef (no `require_workers_paid` on any Clef catalogue entry; 10k-neuron free pool not exhausted). Expected: `403` `5035`, `403` `3023`, `429` `3036` as for the other lanes — unverified for this route |
+
+Decision-model notes:
+
+- **Chat picker**: the Clef models are catalogued as `Text Generation`, so the chat lane's model list now excludes the `@cf/cloudflare/clef*` family; serving them there is impossible (the route validates a decision body, not chat messages).
+- **Model list**: the lane serves `@cf/cloudflare/clef` only. The other Clef variants exist in the catalogue (`@cf/cloudflare/clef-2`, `clef-omni`, `clef-flash`, all task `Text Generation`) but each route serves exactly one short selector, and the gateway's typed (decisions) pipeline renders `{model}` in `default_path` as an empty string — so a per-request model-formatted path is not possible today. One static lane per variant is the workaround; only `clef` ships here. A core change (typed lanes substituting `{model}` in `default_path`) would let one lane serve the family.
+- **Upstream model name**: the catalogue id `@cf/cloudflare/clef` is rejected by the route; the body's `model` must be `clef`. The lane's model-list transform emits `upstream_map = {"@cf/cloudflare/clef": "clef"}` so the bulk-add path configures that automatically. Manual setups must set the upstream model to `clef`.
+- **Response envelope (core follow-up, unverified end-to-end)**: the route answers with Cloudflare's envelope — `{"result": {model, answers, usage}, "success": true, "errors": [], "messages": []}` — but the core `systemone` converter expects the bare `{model, answers, usage}` shape, and the typed (decisions) pipeline applies no shim response transforms. Converting the full envelope raises `KeyError: 'model'`, and the gateway then passes the raw upstream body through with `x-rosetta-conversion: passthrough`. Consequences: the **request** path is fully converted (System One canonical form); the **response** arrives as the raw Cloudflare envelope, not as System One IR. Fixing this needs a core change — e.g. let typed lanes declare `response_body_transforms`, or teach the systemone converter to unwrap a `{"result": ..., "success": true}` envelope — which is deliberately not hacked around here. Until then, clients of this lane must read `result.answers` and tolerate the `x-rosetta-conversion: passthrough` header. Tracked as a core follow-up.
+- **Images**: Clef accepts images (up to 4 per request, documented on the model pages). The systemone converter maps IR image content parts to the wire `images` array, so image inputs flow through the request path; not live-tested here (text-only probes).
+- **`usage`** carries `input_tokens` and `output_tokens: 0` (decisions meter input only). No `neurons` field was observed on decision responses, though they draw from the same daily free allocation; the lane declares the same in-band quota probe.
+- The four Clef models carry **no** `require_workers_paid` marker in the catalogue, so the free plan can call them; they are paid-usage models (`$0.24` / `$0.038` per M input tokens) once the free pool is spent.
 
 ## Quota
 
@@ -100,14 +137,16 @@ Workers AI gives every account 10,000 neurons per day, reset at 00:00 UTC (prici
 
 The lane therefore declares an **in-band** quota probe: never polled, it only classifies an inference refusal. HTTP 429 with code `3036` ("daily free allocation") demotes the credential with a cooldown to the next 00:00 UTC; any other 429 gets a 60-second cooldown. A 5035 (model needs Workers Paid) is a `request` error class, not a credential or quota signal.
 
-`error_class_rules`: `3023` (account blocked, 403) → credential; `5035` (model needs paid plan, 403) → request. `3036` is deliberately **not** a credential rule — it is the quota probe's job.
+`error_class_rules`: `3023` (account blocked, 403) → credential; `5035` (model needs paid plan, 403) → request. `3036` is deliberately **not** a credential rule — it is the quota probe's job. The Clef decisions lane declares the same in-band probe and the same rules; decisions draw from the same daily neuron pool.
 
 ## What this extension does not do
 
-- No rerank, image, audio or native-`/ai/run` lanes: those endpoints are native-shape only; adding them would need a core format or transport, not a shim (follow-up, not done here).
+- No rerank, image or audio lanes: those endpoints are native-shape only; adding them would need a core format or transport, not a shim (follow-up, not done here). The native `/ai/run` route is now used by the Clef decisions lane; other native-only models (e.g. rerank) remain unserved.
 - No per-model plan gating in the picker (the `require_workers_paid` property exists in the catalogue but the transform contract cannot express it) — a core change would be needed to surface it.
+- The Clef decisions lane ships only `@cf/cloudflare/clef`: each Clef variant is its own static native route and typed lanes cannot template `{model}` into `default_path`, so serving clef-2 / clef-flash / clef-omni needs either three more static lanes or a core change (typed-lane `{model}` substitution).
+- The response envelope from the native route is not unwrapped by the core decision pipeline (see the decisions section); end-to-end System One IR clients need that core fix.
 - The account-id-in-URL ergonomics: the gateway does not expand placeholders in `base_url`, so the operator pastes the id into the provider config (or sets `base_url` with it). A core feature that templated `base_url` from a declared field would retire the placeholder; not implemented, documented instead.
 
 ## Tests
 
-`python -m pytest packages/cloudflare_workers_ai -q` — offline, synthetic fixtures modelled on the live shapes above: lane registration, credential fields, quota declaration and in-band classification (incl. malformed bodies), model-list transforms for all three lanes, the null-assistant-content repair, error classification. Streaming, tool calls and the network path are exercised live, not in CI.
+`python -m pytest packages/cloudflare_workers_ai -q` — offline, synthetic fixtures modelled on the live shapes above: lane registration, credential fields, quota declaration and in-band classification (incl. malformed bodies), model-list transforms for all four lanes, the null-assistant-content repair, error classification, and the decision-lane systemone wire round-trip. Streaming, tool calls and the network path are exercised live, not in CI.

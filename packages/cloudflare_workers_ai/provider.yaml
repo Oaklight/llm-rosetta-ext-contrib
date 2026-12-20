@@ -13,5 +13,5 @@ fields:
   - key: account_id
     label: Account ID
     placeholder: 023e105f4ecef8ad9ca31a8372d0c353
-    help: The Cloudflare account id.  It is part of the base URL (https://api.cloudflare.com/client/v4/accounts/<account id>/ai/v1); set the provider's base_url with it.
+    help: The Cloudflare account id.  It is part of the base URL (.../accounts/<account id>/ai/v1 for chat/embeddings/Responses, .../accounts/<account id>/ai for the decisions lane).
     required: true

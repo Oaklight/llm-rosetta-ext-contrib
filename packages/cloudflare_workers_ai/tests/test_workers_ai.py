@@ -86,6 +86,19 @@ def test_model_list_keeps_text_generation_only():
     assert mapping == {}
 
 
+def test_model_list_excludes_clef_decision_models():
+    entries = [
+        {"name": "@cf/cloudflare/clef", "task": {"name": "Text Generation"}},
+        {"name": "@cf/cloudflare/clef-2", "task": {"name": "Text Generation"}},
+        {"name": "@cf/cloudflare/clef-flash", "task": {"name": "Text Generation"}},
+        {"name": "@cf/cloudflare/clef-omni", "task": {"name": "Text Generation"}},
+        {"name": "@cf/meta/llama-3.1-8b-instruct", "task": {"name": "Text Generation"}},
+    ]
+    ids, mapping = _load_chat_transforms().model_list_transform(entries)
+    assert ids == ["@cf/meta/llama-3.1-8b-instruct"]
+    assert mapping == {}
+
+
 def test_model_list_empty():
     assert _load_chat_transforms().model_list_transform([]) == ([], {})
 
