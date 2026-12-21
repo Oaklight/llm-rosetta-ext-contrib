@@ -211,7 +211,7 @@ def _twin_parts(credential: str) -> dict[str, str]:
     }
 
 
-class OpenAIChatGPTTwinProbe(OpenAICodexProbe):
+class ChatGPTTwinProbe(OpenAICodexProbe):
     """The plan's windows, read with the Codex sign-in of the same account.
 
     The SIWC token itself is refused by every usage endpoint (verified live
@@ -229,7 +229,7 @@ class OpenAIChatGPTTwinProbe(OpenAICodexProbe):
     "not read", never another account's numbers.
     """
 
-    id = "openai_chatgpt_twin"
+    id = "chatgpt_twin"
     credential_role = "codex"
 
     def headers(self, credential: str) -> dict[str, str]:
@@ -275,4 +275,4 @@ class OpenAIChatGPTTwinProbe(OpenAICodexProbe):
         return self.parse(body)
 
 
-PROBES: tuple[QuotaProbe, ...] = (OpenAICodexProbe(), OpenAIChatGPTTwinProbe())
+PROBES: tuple[QuotaProbe, ...] = (OpenAICodexProbe(), ChatGPTTwinProbe())

@@ -1,8 +1,8 @@
-# <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/openai.svg" alt="openai_chatgpt: ChatGPT plan lane logo" height="40"> openai_chatgpt: ChatGPT plan lane
+# <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/openai.svg" alt="chatgpt: ChatGPT plan lane logo" height="40"> chatgpt: ChatGPT plan lane
 
 English | [中文](README_zh.md)
 
-`openai_chatgpt--open_responses` serves the ChatGPT plan allowance
+`chatgpt--open_responses` serves the ChatGPT plan allowance
 (Go/Plus/Pro), not Platform API billing. It speaks the same Open Responses
 wire format as `openai--open_responses`; the credential, the model list and
 the accepted request surface differ.
@@ -15,12 +15,12 @@ Maturity: beta (tests plus one live record). Moved here from `llm-rosetta-shim-c
 ## Install
 
 ```bash
-pip install "git+https://github.com/Oaklight/llm-rosetta-ext-contrib@openai_chatgpt/v0.5.1#subdirectory=packages/openai_chatgpt"
+pip install "git+https://github.com/Oaklight/llm-rosetta-ext-contrib@main#subdirectory=packages/chatgpt"
 ```
 
 ## Verified live: 2026-11-21
 
-No dated live record is in the tree; the date is the reading of 125 production requests 2026-10-11..2026-11-21 (#1660 usage evidence). `auth.py` is an OAuth exchange (`auth.kind == "oauth"`); `quota.py` carries the `openai_chatgpt_twin` twin probe (advisory, Codex-credentialed) and the in-band `openai_codex` classifier the leaf names.
+No dated live record is in the tree; the date is the reading of 125 production requests 2026-10-11..2026-11-21 (#1660 usage evidence). `auth.py` is an OAuth exchange (`auth.kind == "oauth"`); `quota.py` carries the `chatgpt_twin` twin probe (advisory, Codex-credentialed) and the in-band `openai_codex` classifier the leaf names.
 
 Quota probe live check (2026-12-20, read-only GETs, one signed-in account on a production gateway; token values never logged): the plan's OAuth access token (audience `https://api.openai.com/v1`, scopes `chatgpt.tokens.use.direct email offline_access openid profile resource.invoke`, about 15 minutes of life) authenticates against `GET https://api.openai.com/v1/models` (200), but no usage endpoint accepts it:
 
@@ -36,13 +36,13 @@ The access token carries no `chatgpt_account_id` (the `https://api.openai.com/au
 
 ### The Codex twin: how the allowance is read (2026-12-20)
 
-The SIWC token cannot read plan quota. What can is the Codex app's own sign-in to the same ChatGPT account — the approach magpie uses. This extension therefore ships a second probe, `openai_chatgpt_twin`, which:
+The SIWC token cannot read plan quota. What can is the Codex app's own sign-in to the same ChatGPT account — the approach magpie uses. This extension therefore ships a second probe, `chatgpt_twin`, which:
 
-1. reads the Codex sign-in from `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`) — read-only, never refreshed, never written;
+1. reads the Codex sign-in from `$CODEX_HOME/auth.json`, or from `$CODEX_HOME/credential.json` when that holds the sibling `codex` extension's own (auto-refreshed) credential record — point `CODEX_HOME` at that provider's state directory to use it; default `~/.codex/auth.json`. Read-only: never refreshed or written here;
 2. confirms the pair is the same ChatGPT account by asking `GET chatgpt.com/backend-api/wham/usage/chatpass/apps` (with the Codex token and `chatgpt-account-id`) whether this sign-in's client id is listed — exactly once, or no reading is made;
 3. only then reads `GET chatgpt.com/backend-api/wham/usage` and parses the windows exactly as `OpenAICodexProbe` does.
 
-The probe's role is `codex`, so the reading is **advisory**: shown, never used to demote a model credential. It fails closed — no Codex sign-in, an expired one, no matching app-list entry, or more than one — and says so instead of showing another account's numbers. It is not verified live: no host available for this change had a Codex sign-in, so the request sequence is covered by mocked tests only. To enable live readings on a host, sign in with the Codex app once (`codex login`); the next quota poll picks it up. The lane keeps `openai_chatgpt_twin` in `quota.probe`; the in-band classifier (`429` / `subscription_sharing_usage_limit_exceeded`) is unchanged. Not tried: reading rate-limit response headers from an inference request (it would spend plan usage).
+The probe's role is `codex`, so the reading is **advisory**: shown, never used to demote a model credential. It fails closed — no Codex sign-in, an expired one, no matching app-list entry, or more than one — and says so instead of showing another account's numbers. It is not verified live: no host available for this change had a Codex sign-in, so the request sequence is covered by mocked tests only. To enable live readings on a host, sign in with the Codex app once (`codex login`), or sign in the sibling `codex` extension on the gateway and set `CODEX_HOME` to its provider state directory so this probe reads the record that extension keeps fresh; the next quota poll picks it up. The lane keeps `chatgpt_twin` in `quota.probe`; the in-band classifier (`429` / `subscription_sharing_usage_limit_exceeded`) is unchanged. Not tried: reading rate-limit response headers from an inference request (it would spend plan usage).
 
 ## Credential
 

@@ -3,7 +3,7 @@
 Ported from llm-rosetta tests/gateway/test_chatgpt_plan_shim.py (#1660 S7).
 The shim is the contrib copy, registered through the ``register`` fixture.
 
-`openai_chatgpt--open_responses` is a profile of the vendor-neutral
+`chatgpt--open_responses` is a profile of the vendor-neutral
 `open_responses` base, so a request converts exactly as any other Responses
 request does.  What differs is the credential (a signed-in account, not an API
 key), the model list (the route answers its own shape), and the capability
@@ -16,7 +16,7 @@ import pytest
 
 from llm_rosetta.api import ConversionPipeline, get_model_list_transform, get_shim
 
-SHIM = "openai_chatgpt--open_responses"
+SHIM = "chatgpt--open_responses"
 
 
 def _pipeline() -> ConversionPipeline:
@@ -54,7 +54,7 @@ MODELS_BODY = {
 
 @pytest.fixture(autouse=True)
 def _loaded(register):
-    register("openai_chatgpt")
+    register("chatgpt")
 
 
 def shim():
@@ -119,7 +119,7 @@ class TestTheProfile:
         """The fallback title is the mangled key; this one is read by operators."""
         profile = shim()
 
-        assert profile.group_label == "OpenAI (ChatGPT plan)"
+        assert profile.group_label == "ChatGPT"
         assert profile.group is None  # the name split already files it
 
 
@@ -166,7 +166,7 @@ class TestTheRequestSurface:
 
     def test_the_declared_list_is_the_documented_one(self):
         """A guard against the strip list drifting from the docs."""
-        from llm_rosetta_ext.openai_chatgpt.llm.transforms import (
+        from llm_rosetta_ext.chatgpt.llm.transforms import (
             UNSUPPORTED_FIELDS,
         )
 

@@ -1,8 +1,8 @@
-# <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/openai.svg" alt="openai_chatgpt: ChatGPT plan lane logo" height="40"> openai_chatgpt: ChatGPT plan lane
+# <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/openai.svg" alt="chatgpt: ChatGPT plan lane logo" height="40"> chatgpt: ChatGPT plan lane
 
 [English](README_en.md) | 中文
 
-`openai_chatgpt--open_responses` 提供的是 ChatGPT 套餐额度(Go/Plus/Pro),而不是 Platform API 计费。它使用与 `openai--open_responses` 相同的 Open Responses 线路格式;凭据、模型列表和可接受的请求面则有所不同。
+`chatgpt--open_responses` 提供的是 ChatGPT 套餐额度(Go/Plus/Pro),而不是 Platform API 计费。它使用与 `openai--open_responses` 相同的 Open Responses 线路格式;凭据、模型列表和可接受的请求面则有所不同。
 
 完整的用户文档:
 <https://llm-rosetta.readthedocs.io/en/latest/guide/providers/openai_chatgpt/>
@@ -12,12 +12,12 @@
 ## 安装
 
 ```bash
-pip install "git+https://github.com/Oaklight/llm-rosetta-ext-contrib@openai_chatgpt/v0.5.1#subdirectory=packages/openai_chatgpt"
+pip install "git+https://github.com/Oaklight/llm-rosetta-ext-contrib@main#subdirectory=packages/chatgpt"
 ```
 
 ## 实机验证:2026-11-21
 
-代码树中没有带日期的实机记录;该日期取自对 2026-10-11..2026-11-21 期间 125 个生产请求的读取(#1660 使用证据)。`auth.py` 是一个 OAuth exchange(`auth.kind == "oauth"`);`quota.py` 带有 `openai_chatgpt_twin` twin probe(仅供参考,使用 Codex 凭据)以及叶子所指名的带内 `openai_codex` 分类器。
+代码树中没有带日期的实机记录;该日期取自对 2026-10-11..2026-11-21 期间 125 个生产请求的读取(#1660 使用证据)。`auth.py` 是一个 OAuth exchange(`auth.kind == "oauth"`);`quota.py` 带有 `chatgpt_twin` twin probe(仅供参考,使用 Codex 凭据)以及叶子所指名的带内 `openai_codex` 分类器。
 
 配额 probe 的实机检查(2026-12-20,只读 GET,生产网关上的一个已登录账号;令牌值从不记录日志):该套餐的 OAuth 访问令牌(audience 为 `https://api.openai.com/v1`,scopes 为 `chatgpt.tokens.use.direct email offline_access openid profile resource.invoke`,有效期约 15 分钟)可以通过 `GET https://api.openai.com/v1/models` 认证(200),但没有任何用量端点接受它:
 
@@ -33,13 +33,13 @@ pip install "git+https://github.com/Oaklight/llm-rosetta-ext-contrib@openai_chat
 
 ### Codex twin:如何读取额度(2026-12-20)
 
-SIWC 令牌无法读取套餐配额。能读取的是 Codex 应用对同一个 ChatGPT 账号的自有登录,这也是 magpie 所用的方法。因此本扩展附带了第二个 probe `openai_chatgpt_twin`,它会:
+SIWC 令牌无法读取套餐配额。能读取的是 Codex 应用对同一个 ChatGPT 账号的自有登录,这也是 magpie 所用的方法。因此本扩展附带了第二个 probe `chatgpt_twin`,它会:
 
-1. 从 `$CODEX_HOME/auth.json`(默认 `~/.codex/auth.json`)读取 Codex 登录:只读,从不刷新,从不写入;
+1. 从 `$CODEX_HOME/auth.json` 读取 Codex 登录;若该处是同级 `codex` 扩展自己的(会自动刷新的)凭据记录 `$CODEX_HOME/credential.json`,也读取它——把 `CODEX_HOME` 指向该 provider 的状态目录即可;默认 `~/.codex/auth.json`。本扩展只读:不在这里刷新或写入;
 2. 通过询问 `GET chatgpt.com/backend-api/wham/usage/chatpass/apps`(带 Codex 令牌和 `chatgpt-account-id`)中是否列出了该登录的 client id,来确认这一对令牌属于同一个 ChatGPT 账号,且必须恰好出现一次,否则不做任何读取;
 3. 此后才读取 `GET chatgpt.com/backend-api/wham/usage`,并像 `OpenAICodexProbe` 那样解析各个窗口。
 
-该 probe 的角色是 `codex`,因此读数仅**供参考**:会显示,但绝不用于降级某个模型凭据。它会以失败关闭(fail closed)的方式运行:没有 Codex 登录、登录已过期、没有匹配的应用列表条目或匹配多于一个,都会如实说明,而不会显示另一个账号的数字。它尚未经过实机验证:为本次变更可用的主机上都没有 Codex 登录,因此该请求序列仅由 mock 测试覆盖。要在某台主机上启用实机读数,请用 Codex 应用登录一次(`codex login`);下一次配额轮询会获取到它。该 lane 在 `quota.probe` 中保留 `openai_chatgpt_twin`;带内分类器(`429` / `subscription_sharing_usage_limit_exceeded`)保持不变。未尝试:从推理请求的响应 header 中读取速率限制(这会消耗套餐用量)。
+该 probe 的角色是 `codex`,因此读数仅**供参考**:会显示,但绝不用于降级某个模型凭据。它会以失败关闭(fail closed)的方式运行:没有 Codex 登录、登录已过期、没有匹配的应用列表条目或匹配多于一个,都会如实说明,而不会显示另一个账号的数字。它尚未经过实机验证:为本次变更可用的主机上都没有 Codex 登录,因此该请求序列仅由 mock 测试覆盖。要在某台主机上启用实机读数,请用 Codex 应用登录一次(`codex login`),或在网关里登录同级 `codex` 扩展并把 `CODEX_HOME` 指向它的 provider 状态目录,让本 probe 读取那个扩展持续刷新的记录;下一次配额轮询会获取到它。该 lane 在 `quota.probe` 中保留 `chatgpt_twin`;带内分类器(`429` / `subscription_sharing_usage_limit_exceeded`)保持不变。未尝试:从推理请求的响应 header 中读取速率限制(这会消耗套餐用量)。
 
 ## 凭据
 

@@ -4,7 +4,7 @@
 # ``api_key_env`` here: inheriting OPENAI_API_KEY would hand the loader a static
 # key beside an exchange, which it refuses.
 
-group_label: OpenAI (ChatGPT plan)
+group_label: ChatGPT
 logo: https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/openai.svg
 connection:
   # The access token issued to an app lives 3600 s.  A 3600 s refresh interval

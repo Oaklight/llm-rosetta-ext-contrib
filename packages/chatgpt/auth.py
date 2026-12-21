@@ -88,6 +88,7 @@ RESOURCE = "https://api.openai.com/v1"
 CODEX_ROLE = "codex"
 CODEX_DIR = ".codex"
 CODEX_AUTH_FILE = "auth.json"
+CODEX_CREDENTIAL_FILE = "credential.json"
 
 CALLBACK_PATH = "/auth/callback"
 WEB_CALLBACK_URI = "http://127.0.0.1:1455/auth/callback"
@@ -368,9 +369,26 @@ def _verify_id_token(
 # ---------------------------------------------------------------------------
 
 
-def _codex_auth_path() -> Path:
+def _codex_auth_paths() -> tuple[Path, ...]:
+    """The Codex sign-ins this host may hold, in preference order.
+
+    ``auth.json`` is the Codex CLI's own file.  ``credential.json`` is the
+    record the sibling ``codex`` extension keeps and refreshes itself in its
+    provider state directory; point ``CODEX_HOME`` at that directory to read
+    the live, auto-refreshed sign-in instead of a CLI copy.
+    """
     home = os.environ.get("CODEX_HOME")
-    return (Path(home) if home else Path.home() / CODEX_DIR) / CODEX_AUTH_FILE
+    base = Path(home) if home else Path.home() / CODEX_DIR
+    return (base / CODEX_AUTH_FILE, base / CODEX_CREDENTIAL_FILE)
+
+
+def _codex_auth_path() -> Path:
+    """The Codex sign-in to read: the CLI's file, else the codex lane's record."""
+    paths = _codex_auth_paths()
+    for path in paths:
+        if path.exists():
+            return path
+    return paths[0]
 
 
 def _jwt_claims_unverified(token: str) -> dict[str, Any]:
@@ -388,15 +406,18 @@ def _codex_credential(ctx: AuthContext) -> str:
     """Return the composite the twin quota probe reads: the Codex sign-in's
     access token, its account id, and this sign-in's client id.
 
-    The Codex token is read as Codex keeps it; it is never refreshed or
-    written back, so an expired token is reported, not spent.
+    The Codex token is read as Codex keeps it (the CLI's ``auth.json``, or
+    the sibling ``codex`` extension's ``credential.json`` under the same
+    ``CODEX_HOME``); it is never refreshed or written back, so an expired
+    token is reported, not spent.
     """
     path = _codex_auth_path()
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
+        tried = " or ".join(str(p) for p in _codex_auth_paths())
         raise AuthExchangeError(
-            f"no Codex sign-in found at {path}; the plan's usage is read through "
+            f"no Codex sign-in found at {tried}; the plan's usage is read through "
             "the Codex app's sign-in to the same ChatGPT account"
         ) from None
     except (ValueError, OSError) as exc:
