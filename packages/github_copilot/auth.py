@@ -744,7 +744,7 @@ def begin_login(ctx: AuthContext) -> dict[str, Any]:
     authorization_url = complete_uri if _text(complete_uri) else verification_uri
     return {
         "authorization_url": authorization_url,
-        "user_code": user_code,
+        "display_code": user_code,
         "expires_at": float(pending["expires_at"]),
         "interval": float(pending["interval"]),
         # The admin surface renders these beside the link; the device code
