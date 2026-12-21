@@ -1,7 +1,7 @@
 # One manifest per extension folder; the schema is contracts/extension_manifest.schema.json.
 id: drex
 name: "Drex"
-version: 0.1.0
+version: 0.1.1
 maturity: beta
 tags: ["tier:paid", "cap:decision"]
 homepage: https://www.nace.ai

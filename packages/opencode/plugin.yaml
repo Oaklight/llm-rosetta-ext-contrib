@@ -1,7 +1,7 @@
 # One manifest per extension folder.  Draft schema: see AGENTS.md.
 id: opencode
 name: OpenCode
-version: 0.5.1
+version: 0.5.2
 maturity: stable
 tags: ["tier:subscription", "tier:paid"]
 requires:

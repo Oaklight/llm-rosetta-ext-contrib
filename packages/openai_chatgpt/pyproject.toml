@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-rosetta-ext-openai-chatgpt"
-version = "0.5.1"
+version = "0.6.0"
 description = "llm-rosetta extension: The ChatGPT plan (Sign in with ChatGPT) as a provider, over Open Responses"
 readme = "README.md"
 requires-python = ">=3.10"

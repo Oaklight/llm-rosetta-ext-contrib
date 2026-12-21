@@ -1,7 +1,7 @@
 # One manifest per extension folder.  Draft schema: see AGENTS.md.
 id: openai_chatgpt
 name: OpenAI (ChatGPT plan)
-version: 0.5.1
+version: 0.6.0
 maturity: beta
 tags: ["tier:subscription", "auth:oauth"]
 requires:

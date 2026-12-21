@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "llm-rosetta-ext-opencode"
-version = "0.5.1"
+version = "0.5.2"
 description = "llm-rosetta extension: OpenCode Go and Zen as a provider, over chat_completions, open_responses and messages"
 readme = "README.md"
 requires-python = ">=3.10"
