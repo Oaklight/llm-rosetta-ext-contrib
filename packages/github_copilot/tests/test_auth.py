@@ -169,7 +169,7 @@ def test_begin_login_persists_the_device_code_privately(auth, ctx, clock, monkey
     result = auth.begin_login(ctx)
 
     assert result["authorization_url"] == "https://github.com/login/device"
-    assert result["display_code"] == "ABCD-1234"
+    assert result["user_code"] == "ABCD-1234"
     assert result["expires_at"] == 1_700_000_900.0
     assert result["interval"] == 5.0
     assert "ABCD-1234" in result["paste_label"]
