@@ -1,7 +1,7 @@
 # One manifest per extension folder; the schema is contracts/extension_manifest.schema.json.
 id: github_copilot
 name: "GitHub Copilot"
-version: 0.1.0
+version: 0.2.0
 maturity: experimental
 tags: ["tier:subscription", "auth:device"]
 homepage: https://github.com/Oaklight/llm-rosetta-ext-contrib/tree/main/packages/github_copilot

@@ -1,7 +1,7 @@
 # One manifest per extension folder.  Draft schema: see AGENTS.md.
 id: chatgpt
 name: ChatGPT
-version: 0.6.0
+version: 0.7.0
 maturity: beta
 tags: ["tier:subscription", "auth:oauth"]
 requires:

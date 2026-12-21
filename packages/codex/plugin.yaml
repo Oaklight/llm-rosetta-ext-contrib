@@ -1,7 +1,7 @@
 # One manifest per extension folder; the schema is contracts/extension_manifest.schema.json.
 id: codex
 name: "Codex (ChatGPT plan)"
-version: 0.1.0
+version: 0.1.1
 maturity: experimental
 tags: ["tier:subscription", "auth:device"]
 requires:
