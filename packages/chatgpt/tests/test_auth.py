@@ -2,7 +2,7 @@
 
 Ported from llm-rosetta tests/test_siwc_auth.py (#1660 S7).
 
-The exchange is a vendor module (``providers/openai_chatgpt/auth.py``) loaded by
+The exchange is a vendor module (``packages/chatgpt/auth.py``) loaded by
 path, so these tests load it the same way the shim loader does and drive it
 through a fake transport.  Nothing here reaches the network: the issuer, its
 JWKS and the token endpoint are all answered locally, and the ID tokens are
@@ -29,7 +29,7 @@ import pytest
 
 from llm_rosetta.contracts.auth import AuthContext, InteractiveSetupRequired
 
-MODULE_PATH = Path(__file__).resolve().parents[2] / "openai_chatgpt" / "auth.py"
+MODULE_PATH = Path(__file__).resolve().parents[2] / "chatgpt" / "auth.py"
 
 # A throwaway 2048-bit key, generated for these tests only.  The exchange
 # verifies RS256 with ``pow`` and ``hashlib``, so the tests sign with the same
@@ -620,13 +620,13 @@ class TestInteractiveSignIn:
 def test_the_shim_loader_loads_the_shipped_exchange(register):
     """The module is the vendor's ``auth.py``, so the loader must find it there.
 
-    It sits beside ``openai_chatgpt/provider.yaml`` — the vendor manifest — and
+    It sits beside ``chatgpt/provider.yaml`` — the vendor manifest — and
     the loader attaches it to every leaf of that vendor.
     """
     from llm_rosetta.api import get_shim
 
-    register("openai_chatgpt")
-    exchange = get_shim("openai_chatgpt--open_responses").auth
+    register("chatgpt")
+    exchange = get_shim("chatgpt--open_responses").auth
 
     assert exchange is not None
     assert exchange.kind == "oauth"
@@ -958,6 +958,73 @@ class TestCodexTwinCredential:
             tmp_path / "codex" / "auth.json",
             access_token=_jwt({"exp": time.time() - 10}),
             account_id="acct-9",
+        )
+        import asyncio
+
+        with pytest.raises(Exception, match="expired"):
+            asyncio.run(siwc.EXCHANGE.credential_for(ctx, "codex"))
+
+    def test_the_codex_lane_record_is_read_under_codex_home(
+        self, siwc, ctx, monkeypatch, tmp_path
+    ):
+        """CODEX_HOME may hold the codex extension's flat credential.json."""
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+        home = tmp_path / "codex"
+        home.mkdir(parents=True)
+        (home / "credential.json").write_text(
+            json.dumps(
+                {
+                    "access_token": _jwt({"exp": time.time() + 3600}),
+                    "account_id": "acct-12",
+                    "id_token": _jwt({}),
+                    "expires_at": time.time() + 3600,
+                    "refresh_token": "r",
+                }
+            )
+        )
+        write_record(ctx, client_id="client-siwc")
+        import asyncio
+
+        out = json.loads(asyncio.run(siwc.EXCHANGE.credential_for(ctx, "codex")))
+        assert out["account_id"] == "acct-12"
+        assert out["siwc_client_id"] == "client-siwc"
+
+    def test_the_cli_file_is_preferred_when_both_exist(
+        self, siwc, ctx, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+        self._write_codex_auth(
+            tmp_path / "codex" / "auth.json",
+            access_token=_jwt({"exp": time.time() + 3600}),
+            account_id="cli-acct",
+        )
+        (tmp_path / "codex" / "credential.json").write_text(
+            json.dumps(
+                {
+                    "access_token": _jwt({"exp": time.time() + 3600}),
+                    "account_id": "lane-acct",
+                }
+            )
+        )
+        write_record(ctx, client_id="client-siwc")
+        import asyncio
+
+        out = json.loads(asyncio.run(siwc.EXCHANGE.credential_for(ctx, "codex")))
+        assert out["account_id"] == "cli-acct"
+
+    def test_an_expired_lane_record_is_refused_not_refreshed(
+        self, siwc, ctx, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+        home = tmp_path / "codex"
+        home.mkdir(parents=True)
+        (home / "credential.json").write_text(
+            json.dumps(
+                {
+                    "access_token": _jwt({"exp": time.time() - 10}),
+                    "account_id": "acct-12",
+                }
+            )
         )
         import asyncio
 

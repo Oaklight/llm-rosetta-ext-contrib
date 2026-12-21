@@ -16,13 +16,13 @@ import pytest
 
 from llm_rosetta.api import get_shim
 from llm_rosetta.contracts.quota import ProbeRefused, QuotaProbeError, resolve_probe
-from llm_rosetta_ext.openai_chatgpt.quota import (
-    OpenAIChatGPTTwinProbe,
+from llm_rosetta_ext.chatgpt.quota import (
+    ChatGPTTwinProbe,
     OpenAICodexProbe,
 )
 
 # The probe ships with the shim; a test resolves against it directly.
-_PROBES = (OpenAICodexProbe(), OpenAIChatGPTTwinProbe())
+_PROBES = (OpenAICodexProbe(), ChatGPTTwinProbe())
 
 
 class TestOpenAICodexProbe:
@@ -125,26 +125,23 @@ class TestProbeResolution:
             resolve_probe("https://api.example.com", probes=_PROBES, probe_id="nope")
 
     def test_the_plan_shim_attaches_the_twin_probe(self, register):
-        register("openai_chatgpt")
-        shim = get_shim("openai_chatgpt--open_responses")
+        register("chatgpt")
+        shim = get_shim("chatgpt--open_responses")
 
         assert shim is not None
         assert shim.quota is not None
-        assert shim.quota.probe == "openai_chatgpt_twin"
+        assert shim.quota.probe == "chatgpt_twin"
         assert shim.quota.in_band is False
-        assert [p.id for p in shim.quota_probes] == [
-            "openai_chatgpt",
-            "openai_codex",
-        ] or True
-        assert "openai_chatgpt_twin" in [p.id for p in shim.quota_probes]
+        assert [p.id for p in shim.quota_probes] == ["openai_codex", "chatgpt_twin"]
+        assert "chatgpt_twin" in [p.id for p in shim.quota_probes]
 
         match = resolve_probe(
             shim.connection.base_url,
             probes=shim.quota_probes,
-            probe_id="openai_chatgpt_twin",
+            probe_id="chatgpt_twin",
         )
         assert match is not None
-        assert match.probe.id == "openai_chatgpt_twin"
+        assert match.probe.id == "chatgpt_twin"
         assert match.url == "https://chatgpt.com/backend-api/wham/usage"
 
 
@@ -288,7 +285,7 @@ class TestProbeRobustness:
 
 
 class TestTwinProbe:
-    probe = OpenAIChatGPTTwinProbe()
+    probe = ChatGPTTwinProbe()
 
     @staticmethod
     def _credential(client_id="client-x", account_id="acct-1", access="codex-access"):

@@ -1,6 +1,6 @@
 """Load this extension's folder in place, as core's extension loader does.
 
-The folder is the package ``llm_rosetta_ext.openai_chatgpt``.  Binding it here lets the
+The folder is the package ``llm_rosetta_ext.chatgpt``.  Binding it here lets the
 tests import its modules without installing the wheel, and the ``register``
 fixture loads its shim tree into a clean registry.
 """
@@ -18,23 +18,25 @@ from llm_rosetta.api import load_providers_from_dir, staging_registry
 from llm_rosetta.testing import restore_registry, snapshot_registry
 
 _PACKAGES = Path(__file__).resolve().parents[2]
-_FOLDER = _PACKAGES / "openai_chatgpt"
+_FOLDER = _PACKAGES / "chatgpt"
 
 
 def _bind_package() -> None:
-    if "llm_rosetta_ext.openai_chatgpt" in sys.modules:
+    if "llm_rosetta_ext.chatgpt" in sys.modules:
         return
-    namespace = sys.modules.setdefault("llm_rosetta_ext", types.ModuleType("llm_rosetta_ext"))
+    namespace = sys.modules.setdefault(
+        "llm_rosetta_ext", types.ModuleType("llm_rosetta_ext")
+    )
     if not hasattr(namespace, "__path__"):
         namespace.__path__ = []  # type: ignore[attr-defined]
     spec = importlib.util.spec_from_file_location(
-        "llm_rosetta_ext.openai_chatgpt",
+        "llm_rosetta_ext.chatgpt",
         _FOLDER / "__init__.py",
         submodule_search_locations=[str(_FOLDER)],
     )
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    sys.modules["llm_rosetta_ext.openai_chatgpt"] = module
+    sys.modules["llm_rosetta_ext.chatgpt"] = module
     spec.loader.exec_module(module)
 
 
