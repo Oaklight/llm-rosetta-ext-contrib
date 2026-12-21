@@ -216,3 +216,57 @@ def test_probe_reports_an_unreachable_host(monkeypatch):
     monkeypatch.setattr(transport_module, "_open", fake_open)
     result = asyncio.run(CodexTransport().probe_provider(_ProbeProvider()))
     assert result["ok"] is False and result["reachable"] is False
+
+
+def test_list_models_translates_slugs_to_openai_ids(monkeypatch):
+    seen = {}
+
+    def fake_open(req, timeout):
+        seen["url"] = req.full_url
+        seen["method"] = req.get_method()
+        seen["headers"] = {k.lower(): v for k, v in req.header_items()}
+        body = json.dumps(
+            {
+                "models": [
+                    {"slug": "gpt-5.6-sol", "context_window": 200000},
+                    {"slug": "gpt-6"},
+                ]
+            }
+        ).encode()
+        return _Resp(200, body=body)
+
+    monkeypatch.setattr(transport_module, "_open", fake_open)
+    result = asyncio.run(
+        CodexTransport().list_models(
+            _ProbeProvider(),
+            "https://chatgpt.com/backend-api/codex/models?client_version=0.179.0",
+        )
+    )
+    assert result.status_code == 200
+    assert [m["id"] for m in result.body["data"]] == ["gpt-5.6-sol", "gpt-6"]
+    assert result.body["data"][0]["context_window"] == 200000
+    assert (
+        seen["url"]
+        == "https://chatgpt.com/backend-api/codex/models?client_version=0.179.0"
+    )
+    assert seen["method"] == "GET"
+    assert seen["headers"]["chatgpt-account-id"] == "acct-7"
+    assert "content-type" not in seen["headers"]
+
+
+def test_list_models_keeps_an_error_status_and_body(monkeypatch):
+    import io
+    import urllib.error
+
+    def fake_open(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 401, "no", {}, io.BytesIO(b"denied"))
+
+    monkeypatch.setattr(transport_module, "_open", fake_open)
+    result = asyncio.run(
+        CodexTransport().list_models(
+            _ProbeProvider(), "https://chatgpt.com/backend-api/codex/models"
+        )
+    )
+    assert result.status_code == 401
+    assert result.body is None
+    assert result.raw_content == b"denied"

@@ -204,6 +204,58 @@ class CodexTransport(UpstreamTransport):
             return _BufferedStream(status, raw_error or b"")
         return _SSEStream(resp, status)
 
+    # -- model listing ---------------------------------------------------
+    def _list_blocking(self, provider_info, url: str, timeout: float):
+        headers = self._headers(provider_info, None)
+        headers["accept"] = "application/json"
+        headers.pop("content-type", None)
+        request = urllib.request.Request(url, headers=headers, method="GET")
+        try:
+            resp = _open(request, timeout)
+        except urllib.error.HTTPError as exc:
+            raw = exc.read(1_000_000) if hasattr(exc, "read") else b""
+            return exc.code, raw
+        raw = _read_capped(resp)
+        resp.close()
+        return resp.status, raw
+
+    async def list_models(
+        self, provider_info, path: str, *, timeout: float = 10.0
+    ) -> UpstreamResponse:
+        """Read the Codex backend's models listing.
+
+        The backend answers ``{"models": [{"slug": ..., ...}]}``; the gateway
+        reads OpenAI-shaped ``{"data": [{"id": ...}]}``, so the slugs are
+        translated here and the rest of the entry is kept alongside ``id``.
+        """
+        base = str(getattr(provider_info, "base_url", "") or "").rstrip("/")
+        if path.startswith(("http://", "https://")):
+            url = path
+        elif path.startswith("/"):
+            url = base + path
+        else:
+            url = base + "/" + path
+        status, raw = await asyncio.to_thread(
+            self._list_blocking, provider_info, url, timeout
+        )
+        if status >= 400:
+            return UpstreamResponse(status_code=status, body=None, raw_content=raw)
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return UpstreamResponse(status_code=status, body=None, raw_content=raw)
+        if isinstance(parsed, dict) and isinstance(parsed.get("models"), list):
+            data = []
+            for entry in parsed["models"]:
+                if isinstance(entry, dict) and isinstance(entry.get("slug"), str):
+                    data.append({**entry, "id": entry["slug"]})
+            body = {**parsed, "data": data}
+        elif isinstance(parsed, dict):
+            body = parsed
+        else:
+            body = None
+        return UpstreamResponse(status_code=status, body=body, raw_content=raw)
+
     # -- connectivity test -----------------------------------------------
     def _probe_blocking(self, provider_info) -> dict[str, Any]:
         headers = self._headers(provider_info, None)
