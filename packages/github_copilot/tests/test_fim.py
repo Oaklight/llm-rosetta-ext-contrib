@@ -65,7 +65,7 @@ class TestTheLaneDeclaration:
         assert match is not None
         assert match.url == "https://api.github.com/copilot_internal/user"
 
-    def test_native_chat_lane_is_unchanged_and_has_no_fim_fallback(self, register):
+    def test_native_chat_lane_is_separate_and_has_no_fim_fallback(self, register):
         register("github_copilot")
         chat = get_shim(CHAT)
         fim = get_shim(FIM)
@@ -74,9 +74,15 @@ class TestTheLaneDeclaration:
         assert chat.connection.base_url == "https://api.githubcopilot.com"
         assert chat.connection.stream_required is False
         assert (chat.connection.headers or {})["openai-intent"] == "conversation-panel"
+        assert chat.connection.transport == "copilot_http"
+        assert chat.default_capabilities == ("text", "vision", "tools", "reasoning")
         assert chat.pre_ir_transforms == ()
-        assert chat.post_ir_transforms == ()
-        assert chat.response_body_transforms == ()
+        assert [repr(t) for t in chat.post_ir_transforms] == [
+            "map_thinking_to_budget()"
+        ]
+        assert [repr(t) for t in chat.response_body_transforms] == [
+            "normalize_reasoning_fields()"
+        ]
         assert get_model_list_transform(CHAT) is None
 
     def test_model_list_transform_keeps_only_completion_entries(self, register):

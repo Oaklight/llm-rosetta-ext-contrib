@@ -8,9 +8,46 @@ name: github_copilot--chat_completions
 model_type: llm
 format: chat_completions
 display_name: chat_completions
+
+# The lane serves the native Copilot Chat Completions plane, which accepts
+# image content and reasoning parameters on models that advertise them in
+# the account's `/models` catalog (`capabilities.supports.vision` and
+# `reasoning_effort`).  Per-model capability lists still win: declare
+# `capabilities: [text, vision, tools, reasoning]` only on reasoning models,
+# since a non-reasoning model such as `gpt-4.1` rejects `reasoning_effort`
+# with HTTP 400 `invalid_reasoning_effort` (probe 2026-12-20).
+default_capabilities: [text, vision, tools, reasoning]
+
+# Request/response wiring for Copilot reasoning:
+# - Request: `reasoning_effort` (catalog `supports.reasoning_effort`; live
+#   probe on gpt-4.1 rejected it with `invalid_reasoning_effort`, confirming
+#   the field is read by the model plane).  Anthropic-style `thinking` budgets
+#   are mapped to Copilot's `thinking_budget` scalar by `llm/transforms.py`.
+# - Response: Copilot may return the trace on `reasoning_text`,
+#   `reasoning_content` or `reasoning`; the response transform normalizes it
+#   to `reasoning_content`, which core's Chat Completions converter reads.
+reasoning:
+  effort_field: reasoning_effort
+  # Catalog lists low..max (some models also list none); `minimal` is not a
+  # Copilot value and clamps to `low`.  Core's chat-completions default stops
+  # at `high`, which would drop `xhigh`/`max`.
+  effort_range: [low, max]
+  # Only the two modes that carry a thinking budget are mapped.  A disabled
+  # request is left unexpressed by core (reported, not silently sent).
+  thinking_modes:
+    enabled: enabled
+    auto: adaptive
+
 hint_msg:
   en: "Experimental native GitHub Copilot lane. Sign in once with the GitHub device flow, or supply an existing GitHub token (provider api_key or GITHUB_COPILOT_TOKEN) with Copilot access. The account's /models list is fetched from the Copilot API; availability depends on the plan. Use only within GitHub's terms; automated or bulk use can affect the account."
   zh: "实验性原生 GitHub Copilot 通道。请先通过 GitHub 设备授权登录一次，或提供现有具备 Copilot 权限的 GitHub 令牌（provider api_key 或 GITHUB_COPILOT_TOKEN）。模型列表从 Copilot API 的 /models 获取，可用性取决于套餐。请在 GitHub 条款范围内使用；自动化或批量调用可能影响账号。"
+
+connection:
+  # Native lane uses the extension's HTTP transport only to add the two
+  # body-dependent Copilot headers (`X-Initiator`, and `Copilot-Vision-Request`
+  # when a message part is an image); every other header is the static editor
+  # fingerprint below plus auth/x-request-id.
+  transport: copilot_http
 
 quota:
   probe: github_copilot
