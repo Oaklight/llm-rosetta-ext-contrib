@@ -26,29 +26,45 @@ The native chat, embeddings and decision lanes share the vendor base URL, creden
 
 ## Authentication and token lifecycle
 
-The exchange supports two paths and never logs a secret.
+The shim never sees a GitHub password and never logs a token or returns one in a summary. The model plane (`https://api.githubcopilot.com`) accepts a short-lived **Copilot bearer token** (`Authorization: Bearer <copilot_token>`). That token is minted from a **GitHub OAuth token** at `GET https://api.github.com/copilot_internal/v2/token`. The GitHub token comes from one of two paths: the shim's own GitHub OAuth device sign-in, or an existing GitHub token supplied by the operator.
 
 ### 1. Device sign-in (default)
 
-The shim implements the standard GitHub OAuth device flow with the public client id `Iv1.b507a08c87ecfe98` and scope `read:user` (the same constants `copilot-api` uses):
+#### Operator flow in the gateway admin panel
 
-1. `POST https://github.com/login/device/code` with `{client_id, scope}` returns `device_code`, `user_code`, `verification_uri`, `expires_in`, `interval`. The `device_code` is a secret and is only stored in `pending-login.json` (mode `0600`); the admin response returns the verification URL and user code, never the device code.
-2. `POST https://github.com/login/oauth/access_token` with `{client_id, device_code, grant_type: "urn:ietf:params:oauth:grant-type:device_code"}` is polled. `authorization_pending` keeps waiting; `slow_down` increases the interval by 5 s (bounded); `expired_token`, `access_denied` and the other terminal errors clear the pending file and fail.
-3. The resulting GitHub OAuth token is exchanged at `GET https://api.github.com/copilot_internal/v2/token` for a short-lived Copilot bearer token. That endpoint returns `token`, `expires_at` (epoch seconds) and `refresh_in` (seconds). The GitHub token is sent with `Authorization: token <github>` plus the editor fingerprint headers.
-4. `GET https://api.github.com/user` is called once, best-effort, for a display login / account id. A failure there does not fail the sign-in.
+1. Open the provider in the admin panel, **Auth** tab, and click **Begin sign-in** (`POST /admin/api/config/providers/<provider>/credential/login`, the exchange's `begin_login`). The panel shows the verification URL `https://github.com/login/device` and a user code (for example `ABCD-EFGH`), valid for 900 s. The `device_code` is a secret: it stays in `pending-login.json` (mode `0600`) in the provider's credential directory, and the admin response returns the URL and the user code, never the device code.
+2. Open the URL in a browser signed in to the GitHub account that has Copilot access, enter the code and approve the GitHub Copilot Plugin device. Starting sign-in again supersedes an unfinished attempt.
+3. Click **Complete sign-in** (`POST .../credential/login/callback`, `complete_login`). The device flow has no redirect callback, so this polls GitHub once. Until GitHub registers the approval the poll answers `authorization_pending` and the panel reports that the sign-in is not approved yet — click again after approving. On success the shim runs the exchange below, stores the record, and the panel shows the account as connected with the Copilot token expiry.
+4. **Refresh now** asks the exchange for a credential immediately (the mint step below, never the device flow). **Revoke** deletes the local record and any pending sign-in and returns `False`; GitHub's public device-flow client has no client secret and cannot call the app's revocation endpoint, so the grant stays valid at GitHub until the user revokes the app in GitHub Settings → Applications.
 
-The record (`credential.json`, mode `0600`, atomic write) lives under the gateway-supplied `<data_dir>/shim-auth/<provider>` directory, or `~/.config/llm-rosetta/github_copilot/<provider>` when the gateway has no data directory. Two configured providers therefore never share a record. The refresh deadline is `min(expires_at - 60, now + refresh_in - 60)` when the vendor supplies them; `next_refresh_at()` exposes it locally and the gateway's scheduled refresher uses the earlier of that deadline and `connection.token_refresh_interval` (1800 s fallback). A refresh re-runs only the Copilot token exchange; the device flow is not repeated.
+The same device flow runs without the panel through the exchange's blocking `login()` (for example `llm-rosetta-gateway credential <provider> --out …`), and a record produced elsewhere can be installed with `PUT .../credential` (`install()`).
+
+#### The HTTP exchange
+
+All calls are HTTPS, have a 20 s timeout, refuse redirects (a credential is never forwarded to another host) and cap the response at 1 MiB. They send `Accept: application/json` and `User-Agent: GitHubCopilotChat/0.26.7`; a JSON body adds `Content-Type: application/json`. The public OAuth client id is `Iv1.b507a08c87ecfe98` and the scope is `read:user` (the same constants `copilot-api` uses).
+
+1. `POST https://github.com/login/device/code` with `{"client_id": "Iv1.b507a08c87ecfe98", "scope": "read:user"}` returns `device_code`, `user_code`, `verification_uri`, `expires_in`, `interval`. The `device_code` is stored only in `pending-login.json` (mode `0600`).
+2. `POST https://github.com/login/oauth/access_token` with `{"client_id", "device_code", "grant_type": "urn:ietf:params:oauth:grant-type:device_code"}` is polled. `authorization_pending` keeps waiting; `slow_down` increases the interval by 5 s (bounded at 60 s); `expired_token`, `access_denied` and the other terminal device errors clear the pending file and fail. A success answers `access_token` (the GitHub OAuth token) and `token_type`.
+3. `GET https://api.github.com/copilot_internal/v2/token` exchanges the GitHub token for the Copilot bearer token. The GitHub token is sent as `Authorization: token <github_token>` (not `Bearer`) with the editor fingerprint headers `editor-version: vscode/1.104.3`, `editor-plugin-version: copilot-chat/0.26.7`, `x-github-api-version: 2025-04-01` and `x-vscode-user-agent-library-version: electron-fetch`. The answer carries `token` (the Copilot bearer token), `expires_at` (epoch seconds), `refresh_in` (seconds) and `token_type`.
+4. `GET https://api.github.com/user` with the same headers fetches a display login / account id, best-effort: a failure there does not fail the sign-in.
+
+The record (`credential.json`, mode `0600`, atomic write) keeps `github_token`, `copilot_token`, `expires_at`, `refresh_at`, `user` (the `login`/`id`/`name` fields of step 4 when present) and optional `token_type` / `scope`. It lives under the gateway-supplied `<data_dir>/shim-auth/<provider>` directory, or `~/.config/llm-rosetta/github_copilot/<provider>` when the gateway has no data directory, so two configured providers never share a record.
+
+The Copilot token is what model requests carry (`Authorization: Bearer <copilot_token>`). The GitHub token is never sent to `api.githubcopilot.com`; the shim serves it only for the `"github"` credential role (`credential_for`), which the allowance probe uses at `GET https://api.github.com/copilot_internal/user`.
+
+#### Refresh
+
+* The refresh deadline is `refresh_at = min(expires_at - 60, now + refresh_in - 60)` (one 60 s margin before each when the vendor supplies them) and falls back to `now + 1500 s` when neither is present. `next_refresh_at()` exposes it locally; the gateway's scheduled refresher takes the earlier of it and `connection.token_refresh_interval` (1800 s fallback). The upstream 401 path and the panel's **Refresh now** call the exchange too (the 401 retry is debounced and retries once).
+* Minting a credential returns the stored `copilot_token` while the record is fresh (`now < refresh_at` and `now < expires_at`). Once it is due, the shim re-runs only step 3 with the stored `github_token`, writes the new `copilot_token`, `expires_at` and `refresh_at` into the record and returns it — the device flow is not repeated.
+* A `401` from `copilot_internal/v2/token` means the stored GitHub grant was revoked or expired and raises `InteractiveSetupRequired`: sign in again. A `403` is an `AuthExchangeError` carrying the scrubbed vendor message (for example, no Copilot entitlement).
 
 ### 2. Existing GitHub token
 
-An operator may supply an existing GitHub token with Copilot access as the provider's `api_key` or through `GITHUB_COPILOT_TOKEN`. The exchange sets `consumes_key = True`, which tells the gateway the key is an *input* to the exchange rather than a second static credential. The token is exchanged for a Copilot bearer token on each mint and is never written to disk by this module. Consequently this path has no local account identity (`account_id()` returns `None`), no stored refresh deadline, and `needs_interactive_setup()` is `False`.
+An operator may supply an existing GitHub token with Copilot access as the provider's `api_key` or through `GITHUB_COPILOT_TOKEN`. The exchange sets `consumes_key = True`, which tells the gateway the key is an *input* to the exchange rather than a second static credential: the gateway hands it to the shim as `AuthContext.input_key` and the shim exchanges it at step 3 every time a credential is minted. This token is never written to disk by this module. Consequently this path has no local account identity (`account_id()` returns `None`), no stored refresh deadline (`next_refresh_at()` returns `None`), and `needs_interactive_setup()` is `False`.
 
 ### Errors and secret handling
 
-* A `401` from the Copilot token exchange raises `InteractiveSetupRequired`: the stored GitHub grant was revoked/expired and a human must sign in again. A `403` is an `AuthExchangeError` with the scrubbed vendor message (for example no Copilot entitlement).
-* All known secrets (device code, GitHub token, Copilot token) are scrubbed from vendor error text before it is raised.
-* HTTP redirects are refused, response bodies are capped at 1 MiB, and every call has a 20 s timeout.
-* `revoke()` deletes the local record and any pending sign-in and returns `False`. GitHub's public device-flow client has no client secret and cannot call the app's token-revocation endpoint; the grant remains valid at GitHub until the user revokes the application in GitHub Settings.
+* All known secrets (device code, GitHub token, Copilot token) are scrubbed from vendor error text before it is raised; no token is logged or returned in a summary. `describe()` returns only token-free fields (`connected`, `expires_at` and the `user` summary when present).
 
 ## Model discovery
 
@@ -113,7 +129,7 @@ The 2026-12-19 live snapshot reported `copilot_plan: individual`, `access_type_s
 
 ## Errors
 
-The extension does not proxy model traffic itself. Model-plane errors (for example 400 on an unsupported model, 401, 403, 429, 5xx) are returned by the gateway from the upstream response; upstream error bodies are not transformed. The 401 path triggers the gateway's reactive credential refresh, which re-exchanges the stored GitHub token; if GitHub refuses that with 401 the exchange reports that interactive sign-in is required. The usage read has its own `describe_error()` wording for 401/403/other statuses.
+The extension does not proxy model traffic itself. Model-plane errors (for example 400 on an unsupported model, 401, 403, 429, 5xx) are returned by the gateway from the upstream response; upstream error bodies are not transformed. The 401 path triggers the gateway's reactive credential refresh, which asks the exchange for a credential again: the stored Copilot token is returned while it is before its refresh deadline, and once past it the stored GitHub token is exchanged again at `copilot_internal/v2/token`; if GitHub refuses that with 401 the exchange reports that interactive sign-in is required. The usage read has its own `describe_error()` wording for 401/403/other statuses.
 
 ## Terms, privacy, and account risks
 
