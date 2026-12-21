@@ -22,3 +22,15 @@ def test_lane_loads(register):  # noqa: F811
     assert shim.auth is not None and shim.auth.kind == "device"
     assert [probe.id for probe in shim.quota_probes] == ["codex"]
     assert shim.quota.probe == "codex"
+    assert shim.store_default is False
+    assert shim.hoist_system_messages is True
+
+
+def test_the_request_forces_store_false(register):  # noqa: F811
+    from llm_rosetta.api import get_shim
+
+    register("codex")
+    shim = get_shim("codex--open_responses")
+    apply = lambda body: [b for t in shim.post_ir_transforms for b in [t(body)]][-1]  # noqa: E731
+    assert apply({"model": "m", "store": True})["store"] is False
+    assert apply({"model": "m"})["store"] is False

@@ -17,8 +17,6 @@ connection:
   base_url: https://chatgpt.com/backend-api/codex
   models_path: https://chatgpt.com/backend-api/codex/models?client_version=0.179.0
   stream_required: true
-  store_default: false
-  hoist_system_messages: true
   transport: codex
   # The identity the Codex backend expects; house style is to send them.
   headers:
@@ -27,6 +25,13 @@ connection:
     version: "0.179.0"
     openai-beta: responses=experimental
   manage_usage_url: https://chatgpt.com/settings/usage
+
+# The Codex backend stores nothing server-side and refuses a request that
+# leaves ``store`` out or sets it true ("Store must be set to false"), so the
+# request is forced to false by ``transforms.py`` and the response echo says
+# the same.
+store_default: false
+hoist_system_messages: true
 
 quota:
   probe: codex
