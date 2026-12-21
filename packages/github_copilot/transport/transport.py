@@ -147,7 +147,11 @@ def _post_sync(
             raw = exc.read(300_000)
         except Exception:
             raw = b""
-        return int(exc.code), exc.headers.get("content-type", "") if exc.headers else "", raw
+        return (
+            int(exc.code),
+            exc.headers.get("content-type", "") if exc.headers else "",
+            raw,
+        )
     except urllib.error.URLError as exc:
         reason = getattr(exc, "reason", exc)
         message = _scrub(f"FIM upstream connection failed: {reason}", headers)
@@ -155,7 +159,42 @@ def _post_sync(
             raise UpstreamTimeoutError(message) from exc
         raise UpstreamConnectionError(message) from exc
     except (TimeoutError, socket.timeout) as exc:
-        raise UpstreamTimeoutError(_scrub(f"FIM upstream timeout: {exc}", headers)) from exc
+        raise UpstreamTimeoutError(
+            _scrub(f"FIM upstream timeout: {exc}", headers)
+        ) from exc
+
+
+def _get_sync(
+    url: str,
+    headers: dict[str, str],
+    timeout: float,
+) -> tuple[int, bytes]:
+    request = urllib.request.Request(url, headers=headers, method="GET")
+    opener = urllib.request.build_opener(_NoRedirect())
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            return int(response.status), response.read(2_000_000)
+    except urllib.error.HTTPError as exc:
+        try:
+            raw = exc.read(300_000)
+        except Exception:
+            raw = b""
+        return int(exc.code), raw
+    except urllib.error.URLError as exc:
+        reason = getattr(exc, "reason", exc)
+        message = _scrub(f"FIM upstream connection failed: {reason}", headers)
+        if isinstance(reason, (TimeoutError, socket.timeout)):
+            raise UpstreamTimeoutError(message) from exc
+        raise UpstreamConnectionError(message) from exc
+    except (TimeoutError, socket.timeout) as exc:
+        raise UpstreamTimeoutError(
+            _scrub(f"FIM upstream timeout: {exc}", headers)
+        ) from exc
+
+
+#: The Copilot account/model plane; the FIM lane's own host serves only the
+#: completion route, while the credential and model roster live here.
+MODELS_URL = "https://api.githubcopilot.com/models"
 
 
 class _FIMBufferStream(UpstreamStream):
@@ -187,7 +226,9 @@ class FIMBridgeTransport(UpstreamTransport):
     """Bridge the FIM SSE endpoint to standard Chat Completions responses."""
 
     def __init__(self, *, timeout: float | None = None) -> None:
-        self.timeout = timeout if isinstance(timeout, (int, float)) and timeout > 0 else 40.0
+        self.timeout = (
+            timeout if isinstance(timeout, (int, float)) and timeout > 0 else 40.0
+        )
 
     def _build_headers(
         self,
@@ -247,7 +288,9 @@ class FIMBridgeTransport(UpstreamTransport):
         clean, meta = self._split_request(body)
         blocked = preflight_error(meta)
         if blocked is not None:
-            payload = json.dumps({"error": blocked["error"]}, ensure_ascii=False).encode()
+            payload = json.dumps(
+                {"error": blocked["error"]}, ensure_ascii=False
+            ).encode()
             return (
                 clean,
                 meta,
@@ -270,9 +313,19 @@ class FIMBridgeTransport(UpstreamTransport):
 
     @staticmethod
     def _response_identity(meta: Mapping[str, Any]) -> tuple[str, str]:
-        model = meta.get("model") if isinstance(meta.get("model"), str) and meta.get("model") else DEFAULT_MODEL
-        nonce = meta.get("nonce") if isinstance(meta.get("nonce"), str) and meta.get("nonce") else None
-        response_id = f"chatcmpl-fim-{nonce}" if nonce else f"chatcmpl-fim-{time.time_ns()}"
+        model = (
+            meta.get("model")
+            if isinstance(meta.get("model"), str) and meta.get("model")
+            else DEFAULT_MODEL
+        )
+        nonce = (
+            meta.get("nonce")
+            if isinstance(meta.get("nonce"), str) and meta.get("nonce")
+            else None
+        )
+        response_id = (
+            f"chatcmpl-fim-{nonce}" if nonce else f"chatcmpl-fim-{time.time_ns()}"
+        )
         return response_id, model
 
     async def send(
@@ -340,6 +393,87 @@ class FIMBridgeTransport(UpstreamTransport):
             )
         )
         return _FIMBufferStream(200, chunks)
+
+    # -- model listing and the panel's credential test -----------------
+    def _list_headers(self, provider_info: TransportProvider) -> dict[str, str]:
+        headers = self._build_headers(provider_info, None)
+        headers["accept"] = "application/json"
+        headers.pop("content-type", None)
+        return headers
+
+    def _list_sync(self, provider_info: TransportProvider, url: str, timeout: float):
+        return _get_sync(url, self._list_headers(provider_info), timeout)
+
+    async def list_models(
+        self, provider_info: TransportProvider, path: str, *, timeout: float = 10.0
+    ) -> UpstreamResponse:
+        """Read the Copilot account's model listing with this lane's credential."""
+        if path.startswith(("http://", "https://")):
+            url = path
+        else:
+            base = str(getattr(provider_info, "base_url", "") or "").rstrip("/")
+            url = base + (path if path.startswith("/") else "/" + path)
+        status, raw = await asyncio.to_thread(
+            self._list_sync, provider_info, url, timeout
+        )
+        body: dict[str, Any] | None = None
+        if status < 400:
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                body = parsed
+        return UpstreamResponse(status_code=status, body=body, raw_content=raw)
+
+    def _probe_sync(self, provider_info: TransportProvider) -> dict[str, Any]:
+        url = getattr(provider_info, "models_path", None) or MODELS_URL
+        try:
+            status, raw = _get_sync(
+                url, self._list_headers(provider_info), min(self.timeout, 20.0)
+            )
+        except Exception as exc:  # noqa: BLE001 - a failed probe is a result
+            return {
+                "transport": "fim_bridge",
+                "reachable": False,
+                "ok": False,
+                "error": f"the Copilot API is unreachable: {exc}",
+            }
+        if status in (401, 403):
+            return {
+                "transport": "fim_bridge",
+                "reachable": True,
+                "ok": False,
+                "needs_sign_in": True,
+                "error": f"the Copilot API answered HTTP {status}",
+            }
+        if status >= 400:
+            return {
+                "transport": "fim_bridge",
+                "reachable": True,
+                "ok": False,
+                "error": f"the Copilot API answered HTTP {status}",
+            }
+        count = None
+        try:
+            parsed = json.loads(raw)
+            data = parsed.get("data") if isinstance(parsed, dict) else None
+            count = len(data) if isinstance(data, list) else None
+        except ValueError:
+            pass
+        result: dict[str, Any] = {
+            "transport": "fim_bridge",
+            "reachable": True,
+            "ok": True,
+            "agent": {"name": "GitHub Copilot API"},
+        }
+        if count is not None:
+            result["models"] = count
+        return result
+
+    async def probe_provider(self, provider_info: TransportProvider) -> dict[str, Any]:
+        """Check the credential against the Copilot model listing (read-only)."""
+        return await asyncio.to_thread(self._probe_sync, provider_info)
 
     async def close(self) -> None:
         return None

@@ -136,7 +136,11 @@ def test_openai_decisions_pipeline_matches_the_live_wire_shape():
             "model": "gpt-6-luna-decisions",
             "input": "I was charged twice for my order.",
             "questions": [
-                {"type": "predicate", "name": "urgent", "instructions": "Is this urgent?"},
+                {
+                    "type": "predicate",
+                    "name": "urgent",
+                    "instructions": "Is this urgent?",
+                },
                 {
                     "type": "choice",
                     "name": "dept",

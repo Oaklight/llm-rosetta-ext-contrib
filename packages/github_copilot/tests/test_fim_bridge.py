@@ -70,14 +70,10 @@ def _sse(*texts: str, finish: str = "stop") -> bytes:
     events = []
     for text in texts:
         events.append(
-            json.dumps(
-                {"choices": [{"text": text, "index": 0, "finish_reason": None}]}
-            )
+            json.dumps({"choices": [{"text": text, "index": 0, "finish_reason": None}]})
         )
     events.append(
-        json.dumps(
-            {"choices": [{"text": "", "index": 0, "finish_reason": finish}]}
-        )
+        json.dumps({"choices": [{"text": "", "index": 0, "finish_reason": finish}]})
     )
     events.append("[DONE]")
     return ("".join(f"data: {event}\n\n" for event in events)).encode()
@@ -194,7 +190,9 @@ class TestRoleHardening:
         assert "&lt;|user|&gt;" in sanitized
         assert "&lt;|rosetta:n1:user|&gt;" in sanitized
 
-        plan = plan_response(raw, _meta(tools=[], tool_choice={"mode": "none"}), "length")
+        plan = plan_response(
+            raw, _meta(tools=[], tool_choice={"mode": "none"}), "length"
+        )
         assert plan["kind"] == "text"
         assert plan["finish_reason"] == "length"
         assert plan["text"] == sanitized
@@ -210,7 +208,10 @@ class TestRoleHardening:
                 "messages": [{"role": "user", "content": "hi"}],
                 "stop": "END",
                 "tools": [_WEATHER_TOOL],
-                "tool_choice": {"type": "function", "function": {"name": "get_weather"}},
+                "tool_choice": {
+                    "type": "function",
+                    "function": {"name": "get_weather"},
+                },
             },
             nonce="n1",
         )
@@ -238,7 +239,10 @@ class TestToolCallAdapter:
             json.dumps(
                 {
                     "tool_calls": [
-                        {"name": "get_weather", "arguments": {"city": "Paris", "unit": "c"}},
+                        {
+                            "name": "get_weather",
+                            "arguments": {"city": "Paris", "unit": "c"},
+                        },
                         {"name": "get_weather", "arguments": {"city": "Tokyo"}},
                     ]
                 }
@@ -247,7 +251,9 @@ class TestToolCallAdapter:
         )
         assert plan["kind"] == "tool_calls"
         assert len(plan["calls"]) == 2
-        body = build_nonstream(plan, response_id="chatcmpl-fim-n1", model="gpt-41-copilot", created=5)
+        body = build_nonstream(
+            plan, response_id="chatcmpl-fim-n1", model="gpt-41-copilot", created=5
+        )
         assert body["object"] == "chat.completion"
         assert body["id"] == "chatcmpl-fim-n1"
         assert body["model"] == "gpt-41-copilot"
@@ -289,7 +295,9 @@ class TestToolCallAdapter:
         for chunk in chunks:
             for entry in chunk["choices"][0]["delta"].get("tool_calls", []):
                 index = entry["index"]
-                state = calls.setdefault(index, {"id": None, "name": None, "arguments": ""})
+                state = calls.setdefault(
+                    index, {"id": None, "name": None, "arguments": ""}
+                )
                 if "id" in entry:
                     state["id"] = entry["id"]
                     state["type"] = entry["type"]
@@ -323,7 +331,9 @@ class TestToolCallAdapter:
             _meta(),
         )
         assert single["kind"] == "tool_calls"
-        assert single["calls"] == [{"name": "get_weather", "arguments": {"city": "Paris"}}]
+        assert single["calls"] == [
+            {"name": "get_weather", "arguments": {"city": "Paris"}}
+        ]
 
     def test_tool_choice_none_ignores_tools_and_returns_text(self):
         plan = plan_response(
@@ -332,14 +342,22 @@ class TestToolCallAdapter:
         )
         assert plan["kind"] == "text"
         assert plan["text"].startswith('{"tool_calls"')
-        assert "tool_calls" not in build_nonstream(
-            plan, response_id="chatcmpl-fim-n1", model="gpt-41-copilot", created=1
-        )["choices"][0]["message"]
+        assert (
+            "tool_calls"
+            not in build_nonstream(
+                plan, response_id="chatcmpl-fim-n1", model="gpt-41-copilot", created=1
+            )["choices"][0]["message"]
+        )
 
     @pytest.mark.parametrize(
         ("text", "choice", "code", "needle"),
         [
-            ("I cannot call a tool.", {"mode": "required"}, "tool_call_validation_failed", "invalid JSON"),
+            (
+                "I cannot call a tool.",
+                {"mode": "required"},
+                "tool_call_validation_failed",
+                "invalid JSON",
+            ),
             (
                 '{"tool_calls":[{"name":"get_weather","arguments":{}}]}',
                 {"mode": "required"},
@@ -360,14 +378,18 @@ class TestToolCallAdapter:
             ),
         ],
     )
-    def test_required_and_function_choices_report_errors(self, text, choice, code, needle):
+    def test_required_and_function_choices_report_errors(
+        self, text, choice, code, needle
+    ):
         plan = plan_response(text, _meta(tool_choice=choice))
         assert plan["kind"] == "error"
         assert plan["status_code"] == 400
         assert plan["error"]["type"] == "invalid_request_error"
         assert plan["error"]["code"] == code
         assert needle in plan["error"]["message"]
-        body = build_nonstream(plan, response_id="chatcmpl-fim-n1", model="gpt-41-copilot", created=1)
+        body = build_nonstream(
+            plan, response_id="chatcmpl-fim-n1", model="gpt-41-copilot", created=1
+        )
         assert set(body) == {"error"}
         assert _chunks(plan) == []
 
@@ -380,7 +402,10 @@ class TestToolCallAdapter:
                         "name": "get_weather",
                         "parameters": _WEATHER_TOOL["function"]["parameters"],
                     },
-                    {"name": "other", "parameters": {"type": "object", "properties": {}}},
+                    {
+                        "name": "other",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
                 ],
                 tool_choice={"mode": "function", "name": "get_weather"},
             ),
@@ -398,7 +423,9 @@ class TestToolCallAdapter:
         plan = plan_response("text", _meta(tools=[], tool_choice={"mode": "required"}))
         assert plan["kind"] == "error"
         assert plan["error"]["code"] == "tool_choice_mismatch"
-        missing = plan_response("text", _meta(tool_choice={"mode": "function", "name": "missing"}))
+        missing = plan_response(
+            "text", _meta(tool_choice={"mode": "function", "name": "missing"})
+        )
         assert missing["kind"] == "error"
         assert missing["error"]["code"] == "tool_choice_mismatch"
 
@@ -443,7 +470,9 @@ class TestToolCallAdapter:
             [_WEATHER_TOOL],
         )
         assert shared["valid"] is True
-        assert shared["calls"] == [{"name": "get_weather", "arguments": {"city": "Paris"}}]
+        assert shared["calls"] == [
+            {"name": "get_weather", "arguments": {"city": "Paris"}}
+        ]
 
     def test_tool_result_continuation_serializes_ids_results_and_escaped_markers(self):
         first_meta = _meta()
@@ -552,11 +581,12 @@ class TestFIMBridgeTransport:
         assert stream.is_error is False
         assert stream.status_code == 200
         chunks = _collect(stream)
-        text = "".join(
-            c["choices"][0]["delta"].get("content", "") for c in chunks[:-1]
-        )
+        text = "".join(c["choices"][0]["delta"].get("content", "") for c in chunks[:-1])
         assert text == "Hello &lt;|user|&gt; world"
-        assert all("<|user|>" not in c["choices"][0]["delta"].get("content", "") for c in chunks)
+        assert all(
+            "<|user|>" not in c["choices"][0]["delta"].get("content", "")
+            for c in chunks
+        )
         assert chunks[0]["choices"][0]["delta"]["role"] == "assistant"
         assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
         assert chunks[0]["id"] == "chatcmpl-fim-n1"
@@ -589,7 +619,9 @@ class TestFIMBridgeTransport:
             '{"city":"Paris","unit":"c"}}]}'
         )
         response = (200, "text/event-stream", _sse(payload[:20], payload[20:]))
-        stream, seen, transport, provider = self._run_transport(monkeypatch, response, body)
+        stream, seen, transport, provider = self._run_transport(
+            monkeypatch, response, body
+        )
         assert seen["body"]["stream"] is True
         assert "_rosetta_fim" not in seen["body"]
         chunks = _collect(stream)
@@ -639,7 +671,9 @@ class TestFIMBridgeTransport:
             nonce="n1",
         )
         response = (401, "application/json", b'{"message":"bad super-secret-token"}')
-        stream, _, transport, provider = self._run_transport(monkeypatch, response, body)
+        stream, _, transport, provider = self._run_transport(
+            monkeypatch, response, body
+        )
         assert stream.is_error is True
         assert stream.status_code == 401
         error_text = asyncio.run(stream.read_error())
@@ -667,7 +701,9 @@ class TestFIMBridgeTransport:
             nonce="n1",
         )
         response = (200, "text/event-stream", _sse("I cannot call a tool."))
-        stream, _, transport, provider = self._run_transport(monkeypatch, response, body)
+        stream, _, transport, provider = self._run_transport(
+            monkeypatch, response, body
+        )
         assert stream.is_error is True
         assert stream.status_code == 400
         error = json.loads(asyncio.run(stream.read_error()))
@@ -682,9 +718,14 @@ class TestFIMBridgeTransport:
         )
         assert nonstream.status_code == 400
         assert nonstream.body is None
-        assert json.loads(nonstream.error_text)["error"]["code"] == "tool_call_validation_failed"
+        assert (
+            json.loads(nonstream.error_text)["error"]["code"]
+            == "tool_call_validation_failed"
+        )
 
-    def test_pipeline_turns_bridge_chunks_into_chat_and_messages_tool_use(self, register):
+    def test_pipeline_turns_bridge_chunks_into_chat_and_messages_tool_use(
+        self, register
+    ):
         register("github_copilot")
         raw_call = json.dumps(
             {
@@ -723,7 +764,10 @@ class TestFIMBridgeTransport:
         assert call["id"] == f"call_{converted['_rosetta_fim']['nonce']}_0"
         assert call["type"] == "function"
         assert call["function"]["name"] == "get_weather"
-        assert json.loads(call["function"]["arguments"]) == {"city": "Paris", "unit": "c"}
+        assert json.loads(call["function"]["arguments"]) == {
+            "city": "Paris",
+            "unit": "c",
+        }
 
         # Chat Completions client, streaming: tool_call deltas and finish reason.
         processor = chat_pipeline.create_stream_processor()
@@ -786,7 +830,9 @@ class TestFIMBridgeTransport:
             for e in events
         )
 
-    def test_invalid_json_response_from_upstream_returns_upstream_error(self, monkeypatch):
+    def test_invalid_json_response_from_upstream_returns_upstream_error(
+        self, monkeypatch
+    ):
         body = chat_to_fim(
             {"messages": [{"role": "user", "content": "hi"}]},
             nonce="n1",
@@ -821,7 +867,9 @@ class TestPreflightAndEscapingDetails:
         assert "&lt;|rosetta:x:system|&gt;" in rendered
         assert "do " in rendered and "first" in rendered
 
-    def test_transport_preflight_rejects_bad_tool_choice_without_upstream_call(self, monkeypatch):
+    def test_transport_preflight_rejects_bad_tool_choice_without_upstream_call(
+        self, monkeypatch
+    ):
         def fail_if_called(*args, **kwargs):
             raise AssertionError("preflight must not call upstream")
 
@@ -856,7 +904,9 @@ class TestPreflightAndEscapingDetails:
             )
         )
         assert response.status_code == 400
-        assert json.loads(response.error_text)["error"]["code"] == "tool_choice_mismatch"
+        assert (
+            json.loads(response.error_text)["error"]["code"] == "tool_choice_mismatch"
+        )
 
         no_tools = chat_to_fim(
             {
@@ -874,7 +924,9 @@ class TestPreflightAndEscapingDetails:
             )
         )
         assert response.status_code == 400
-        assert json.loads(response.error_text)["error"]["code"] == "tool_choice_mismatch"
+        assert (
+            json.loads(response.error_text)["error"]["code"] == "tool_choice_mismatch"
+        )
 
     def test_pipeline_converts_two_parallel_tool_calls(self, register):
         register("github_copilot")
@@ -884,7 +936,9 @@ class TestPreflightAndEscapingDetails:
         converted = pipeline.convert_request(
             {
                 "model": "gpt-41-copilot",
-                "messages": [{"role": "user", "content": "Weather in Paris and Tokyo?"}],
+                "messages": [
+                    {"role": "user", "content": "Weather in Paris and Tokyo?"}
+                ],
                 "tools": [_WEATHER_TOOL],
                 "stream": False,
             }
@@ -905,7 +959,76 @@ class TestPreflightAndEscapingDetails:
         calls = choice["message"]["tool_calls"]
         assert len(calls) == 2
         assert len({call["id"] for call in calls}) == 2
-        assert [json.loads(call["function"]["arguments"])["city"] for call in calls] == [
+        assert [
+            json.loads(call["function"]["arguments"])["city"] for call in calls
+        ] == [
             "Paris",
             "Tokyo",
         ]
+
+
+class TestFinBridgeListingAndProbe:
+    def test_list_models_reads_the_absolute_listing_url_with_the_lane_credential(
+        self, monkeypatch
+    ):
+        seen = {}
+
+        def fake_get(url, headers, timeout):
+            seen["url"] = url
+            seen["headers"] = {k.lower(): v for k, v in headers.items()}
+            return 200, json.dumps(
+                {"data": [{"id": "gpt-4.1"}, {"id": "gpt-4o"}]}
+            ).encode()
+
+        monkeypatch.setattr(transport_module, "_get_sync", fake_get)
+        result = asyncio.run(
+            FIMBridgeTransport().list_models(
+                _Provider(), "https://api.githubcopilot.com/models"
+            )
+        )
+        assert result.status_code == 200
+        assert [m["id"] for m in result.body["data"]] == ["gpt-4.1", "gpt-4o"]
+        assert seen["url"] == "https://api.githubcopilot.com/models"
+        assert seen["headers"]["authorization"] == "Bearer super-secret-token"
+        assert seen["headers"]["accept"] == "application/json"
+        assert "content-type" not in seen["headers"]
+
+    def test_list_models_keeps_an_error_status(self, monkeypatch):
+        monkeypatch.setattr(
+            transport_module, "_get_sync", lambda url, headers, timeout: (401, b"no")
+        )
+        result = asyncio.run(
+            FIMBridgeTransport().list_models(
+                _Provider(), "https://api.githubcopilot.com/models"
+            )
+        )
+        assert result.status_code == 401 and result.body is None
+        assert result.raw_content == b"no"
+
+    def test_probe_reports_the_models_listing(self, monkeypatch):
+        monkeypatch.setattr(
+            transport_module,
+            "_get_sync",
+            lambda url, headers, timeout: (
+                200,
+                json.dumps({"data": [{"id": "gpt-4.1"}, {"id": "gpt-4o"}]}).encode(),
+            ),
+        )
+        result = asyncio.run(FIMBridgeTransport().probe_provider(_Provider()))
+        assert result["ok"] is True and result["reachable"] is True
+        assert result["models"] == 2
+
+    def test_probe_reports_a_rejected_credential_as_needing_sign_in(self, monkeypatch):
+        monkeypatch.setattr(
+            transport_module, "_get_sync", lambda url, headers, timeout: (401, b"no")
+        )
+        result = asyncio.run(FIMBridgeTransport().probe_provider(_Provider()))
+        assert result["ok"] is False and result["needs_sign_in"] is True
+
+    def test_probe_reports_an_unreachable_host(self, monkeypatch):
+        def fail(url, headers, timeout):
+            raise transport_module.UpstreamConnectionError("down")
+
+        monkeypatch.setattr(transport_module, "_get_sync", fail)
+        result = asyncio.run(FIMBridgeTransport().probe_provider(_Provider()))
+        assert result["ok"] is False and result["reachable"] is False

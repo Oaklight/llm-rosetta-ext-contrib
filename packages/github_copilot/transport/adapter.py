@@ -31,6 +31,7 @@ def role_marker(nonce: str, role: str) -> str:
 
 def escape_control_markers(text: str) -> str:
     """Visible escaping for role-like markers in model/user text."""
+
     def repl(match: re.Match[str]) -> str:
         raw = match.group(0)
         return raw.replace("<|", "&lt;|", 1)[:-2] + "|&gt;"
@@ -68,10 +69,14 @@ def _normalize_tools(tools: Any) -> list[dict[str, Any]]:
         spec = {"name": name}
         if fn.get("description") is not None:
             spec["description"] = fn["description"]
-        spec["parameters"] = params if isinstance(params, dict) else {
-            "type": "object",
-            "properties": {},
-        }
+        spec["parameters"] = (
+            params
+            if isinstance(params, dict)
+            else {
+                "type": "object",
+                "properties": {},
+            }
+        )
         out.append(spec)
     return out
 
@@ -166,12 +171,20 @@ def parse_tool_calls(
         return {"valid": False, "reason": f"invalid JSON: {exc}", "strict_json": False}
     strict = not fenced
     if not isinstance(obj, dict):
-        return {"valid": False, "reason": "top-level JSON must be an object", "strict_json": strict}
+        return {
+            "valid": False,
+            "reason": "top-level JSON must be an object",
+            "strict_json": strict,
+        }
     if set(obj) == {"tool_call"}:
         raw_calls = [obj["tool_call"]]
     elif set(obj) == {"tool_calls"}:
         if not isinstance(obj["tool_calls"], list) or not obj["tool_calls"]:
-            return {"valid": False, "reason": "tool_calls must be a non-empty array", "strict_json": strict}
+            return {
+                "valid": False,
+                "reason": "tool_calls must be a non-empty array",
+                "strict_json": strict,
+            }
         raw_calls = obj["tool_calls"]
     else:
         return {
@@ -180,7 +193,11 @@ def parse_tool_calls(
             "strict_json": strict,
         }
     if len(raw_calls) > 32:
-        return {"valid": False, "reason": "too many tool calls (max 32)", "strict_json": strict}
+        return {
+            "valid": False,
+            "reason": "too many tool calls (max 32)",
+            "strict_json": strict,
+        }
     calls: list[dict[str, Any]] = []
     for index, call in enumerate(raw_calls):
         if not isinstance(call, dict) or set(call) != {"name", "arguments"}:
@@ -191,7 +208,11 @@ def parse_tool_calls(
             }
         name = call["name"]
         if not isinstance(name, str) or name not in by_name:
-            return {"valid": False, "reason": f"unknown tool {name!r}", "strict_json": strict}
+            return {
+                "valid": False,
+                "reason": f"unknown tool {name!r}",
+                "strict_json": strict,
+            }
         if required_name is not None and name != required_name:
             return {
                 "valid": False,
@@ -201,7 +222,11 @@ def parse_tool_calls(
             }
         args = call["arguments"]
         if not isinstance(args, dict):
-            return {"valid": False, "reason": f"call[{index}] arguments must be an object", "strict_json": strict}
+            return {
+                "valid": False,
+                "reason": f"call[{index}] arguments must be an object",
+                "strict_json": strict,
+            }
         err = _schema_error(args, by_name[name]["parameters"])
         if err:
             return {"valid": False, "reason": err, "strict_json": strict}
@@ -247,7 +272,11 @@ def preflight_error(metadata: Mapping[str, Any] | None) -> dict[str, Any] | None
     return None
 
 
-def plan_response(raw_text: str, metadata: Mapping[str, Any] | None, upstream_finish: str | None = None) -> dict[str, Any]:
+def plan_response(
+    raw_text: str,
+    metadata: Mapping[str, Any] | None,
+    upstream_finish: str | None = None,
+) -> dict[str, Any]:
     """Decide text vs validated tool calls vs protocol error for one FIM result."""
     meta = metadata if isinstance(metadata, Mapping) else {}
     nonce = meta.get("nonce")
@@ -256,7 +285,11 @@ def plan_response(raw_text: str, metadata: Mapping[str, Any] | None, upstream_fi
     if mode == "none":
         tools = []
         required_name = None
-    finish = upstream_finish if upstream_finish in {"stop", "length", "content_filter"} else "stop"
+    finish = (
+        upstream_finish
+        if upstream_finish in {"stop", "length", "content_filter"}
+        else "stop"
+    )
 
     blocked = preflight_error(meta)
     if blocked is not None:
@@ -267,24 +300,42 @@ def plan_response(raw_text: str, metadata: Mapping[str, Any] | None, upstream_fi
         if parsed.get("valid"):
             calls = parsed["calls"]
             if mode in {"required", "function"} and not calls:
-                return _error_plan("tool_choice requires a tool call but none was produced")
-            return {"kind": "tool_calls", "calls": calls, "nonce": nonce, "model": meta.get("model")}
+                return _error_plan(
+                    "tool_choice requires a tool call but none was produced"
+                )
+            return {
+                "kind": "tool_calls",
+                "calls": calls,
+                "nonce": nonce,
+                "model": meta.get("model"),
+            }
         reason = str(parsed.get("reason", "invalid tool call"))
         if mode in {"required", "function"}:
-            code = "tool_choice_mismatch" if parsed.get("tool_choice_mismatch") else "tool_call_validation_failed"
+            code = (
+                "tool_choice_mismatch"
+                if parsed.get("tool_choice_mismatch")
+                else "tool_call_validation_failed"
+            )
             return _error_plan(f"prompt-level tool call invalid: {reason}", code=code)
         if _looks_like_tool_attempt(raw_text):
-            return _error_plan(f"prompt-level tool call invalid: {reason}", code="tool_call_validation_failed")
+            return _error_plan(
+                f"prompt-level tool call invalid: {reason}",
+                code="tool_call_validation_failed",
+            )
 
     return {
         "kind": "text",
-        "text": sanitize_output_text(raw_text, nonce if isinstance(nonce, str) else None),
+        "text": sanitize_output_text(
+            raw_text, nonce if isinstance(nonce, str) else None
+        ),
         "finish_reason": finish,
         "model": meta.get("model"),
     }
 
 
-def _error_plan(message: str, *, code: str = "tool_call_validation_failed") -> dict[str, Any]:
+def _error_plan(
+    message: str, *, code: str = "tool_call_validation_failed"
+) -> dict[str, Any]:
     return {
         "kind": "error",
         "status_code": 400,
@@ -296,7 +347,9 @@ def _error_plan(message: str, *, code: str = "tool_call_validation_failed") -> d
     }
 
 
-def _response_meta(plan: Mapping[str, Any], *, response_id: str, model: str, created: int) -> dict[str, Any]:
+def _response_meta(
+    plan: Mapping[str, Any], *, response_id: str, model: str, created: int
+) -> dict[str, Any]:
     return {
         "id": response_id,
         "object": "chat.completion",
@@ -311,7 +364,9 @@ def _split_chunks(text: str, size: int = 64) -> list[str]:
     return [text[i : i + size] for i in range(0, len(text), size)]
 
 
-def build_nonstream(plan: Mapping[str, Any], *, response_id: str, model: str, created: int | None = None) -> dict[str, Any]:
+def build_nonstream(
+    plan: Mapping[str, Any], *, response_id: str, model: str, created: int | None = None
+) -> dict[str, Any]:
     """Build a standard non-streaming Chat Completion body for *plan*."""
     if plan.get("kind") == "error":
         return {"error": dict(plan["error"])}
@@ -327,7 +382,9 @@ def build_nonstream(plan: Mapping[str, Any], *, response_id: str, model: str, cr
                     "type": "function",
                     "function": {
                         "name": call["name"],
-                        "arguments": json.dumps(call["arguments"], ensure_ascii=False, separators=(",", ":")),
+                        "arguments": json.dumps(
+                            call["arguments"], ensure_ascii=False, separators=(",", ":")
+                        ),
                     },
                 }
             )
@@ -370,7 +427,10 @@ def iter_stream_chunks(
     }
 
     def chunk(delta: dict[str, Any], finish: str | None = None) -> dict[str, Any]:
-        out = {**base, "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+        out = {
+            **base,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        }
         return out
 
     chunks: list[dict[str, Any]] = []
@@ -378,7 +438,9 @@ def iter_stream_chunks(
         nonce = str(plan.get("nonce") or secrets.token_hex(6))
         first = True
         for index, call in enumerate(plan["calls"]):
-            args_text = json.dumps(call["arguments"], ensure_ascii=False, separators=(",", ":"))
+            args_text = json.dumps(
+                call["arguments"], ensure_ascii=False, separators=(",", ":")
+            )
             parts = _split_chunks(args_text, argument_chunk_size)
             call_id = f"call_{nonce}_{index}"
             for part_index, part in enumerate(parts):

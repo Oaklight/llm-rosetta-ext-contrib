@@ -21,7 +21,9 @@ from llm_rosetta.contracts.auth import (
 )
 
 _AUTH_PATH = Path(__file__).resolve().parents[1] / "auth.py"
-_spec = importlib.util.spec_from_file_location("github_copilot_auth_under_test", _AUTH_PATH)
+_spec = importlib.util.spec_from_file_location(
+    "github_copilot_auth_under_test", _AUTH_PATH
+)
 assert _spec is not None and _spec.loader is not None
 auth = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(auth)
@@ -103,7 +105,9 @@ def _access_token() -> dict[str, Any]:
     }
 
 
-def _copilot_token(now: float = 1_700_000_000.0, refresh_in: float = 1500.0) -> dict[str, Any]:
+def _copilot_token(
+    now: float = 1_700_000_000.0, refresh_in: float = 1500.0
+) -> dict[str, Any]:
     return {
         "token": _COPILOT,
         "expires_at": int(now + 1800),
@@ -180,9 +184,13 @@ def test_begin_login_persists_the_device_code_privately(auth, ctx, clock, monkey
     assert call["data"] == {"client_id": auth.GITHUB_CLIENT_ID, "scope": "read:user"}
 
 
-def test_begin_login_prefers_verification_uri_complete_when_present(auth, ctx, monkeypatch):
+def test_begin_login_prefers_verification_uri_complete_when_present(
+    auth, ctx, monkeypatch
+):
     start = _device_start()
-    start["verification_uri_complete"] = "https://github.com/login/device?user_code=ABCD-1234"
+    start["verification_uri_complete"] = (
+        "https://github.com/login/device?user_code=ABCD-1234"
+    )
     monkeypatch.setattr(auth, "_request", Transport(start))
 
     result = auth.begin_login(ctx)
@@ -207,7 +215,9 @@ def test_begin_login_reports_a_refused_start(auth, ctx, monkeypatch):
 
 
 def test_complete_login_says_so_while_pending(auth, ctx, monkeypatch):
-    monkeypatch.setattr(auth, "_request", Transport(_device_start(), {"error": "authorization_pending"}))
+    monkeypatch.setattr(
+        auth, "_request", Transport(_device_start(), {"error": "authorization_pending"})
+    )
     auth.begin_login(ctx)
     with pytest.raises(AuthExchangeError, match="not approved yet"):
         auth.complete_login(ctx, "")
@@ -216,7 +226,9 @@ def test_complete_login_says_so_while_pending(auth, ctx, monkeypatch):
 
 
 def test_slow_down_increases_the_poll_interval(auth, ctx, monkeypatch):
-    monkeypatch.setattr(auth, "_request", Transport(_device_start(interval=5), {"error": "slow_down"}))
+    monkeypatch.setattr(
+        auth, "_request", Transport(_device_start(interval=5), {"error": "slow_down"})
+    )
     auth.begin_login(ctx)
 
     with pytest.raises(AuthExchangeError, match="not approved yet"):
@@ -281,7 +293,9 @@ def test_a_failure_after_token_mint_still_clears_pending(auth, ctx, clock, monke
     assert not _record_path(ctx).exists()
 
 
-@pytest.mark.parametrize("error", ["access_denied", "expired_token", "device_flow_disabled"])
+@pytest.mark.parametrize(
+    "error", ["access_denied", "expired_token", "device_flow_disabled"]
+)
 def test_terminal_device_errors_clear_pending(auth, ctx, monkeypatch, error):
     monkeypatch.setattr(
         auth,
@@ -294,7 +308,9 @@ def test_terminal_device_errors_clear_pending(auth, ctx, monkeypatch, error):
     assert not _pending_path(ctx).exists()
 
 
-def test_an_expired_pending_record_is_refused_and_removed(auth, ctx, clock, monkeypatch):
+def test_an_expired_pending_record_is_refused_and_removed(
+    auth, ctx, clock, monkeypatch
+):
     monkeypatch.setattr(auth, "_request", Transport(_device_start(expires_in=5)))
     auth.begin_login(ctx)
     clock.moment += 5
@@ -365,7 +381,9 @@ def test_credential_requires_a_sign_in_without_input_key(auth, ctx):
         asyncio.run(auth.EXCHANGE.credential(ctx))
 
 
-def test_install_and_fresh_credential_do_not_touch_the_network(auth, ctx, clock, monkeypatch):
+def test_install_and_fresh_credential_do_not_touch_the_network(
+    auth, ctx, clock, monkeypatch
+):
     transport = Transport()  # any call fails the test
     monkeypatch.setattr(auth, "_request", transport)
 
@@ -406,7 +424,9 @@ def test_expired_copilot_token_is_re_exchanged_with_the_stored_github_token(
         },
     )
     new_copilot = "tid=newcopilottoken000000000000000000000"
-    transport = Transport({"token": new_copilot, "expires_at": clock.moment + 1800, "refresh_in": 900})
+    transport = Transport(
+        {"token": new_copilot, "expires_at": clock.moment + 1800, "refresh_in": 900}
+    )
     monkeypatch.setattr(auth, "_request", transport)
 
     token = asyncio.run(auth.EXCHANGE.credential(ctx))
@@ -423,7 +443,9 @@ def test_expired_copilot_token_is_re_exchanged_with_the_stored_github_token(
     assert record["user"]["login"] == "octocat"
 
 
-def test_401_on_the_copilot_exchange_asks_for_interactive_setup(auth, ctx, clock, monkeypatch):
+def test_401_on_the_copilot_exchange_asks_for_interactive_setup(
+    auth, ctx, clock, monkeypatch
+):
     auth.EXCHANGE.install(ctx, {"github_token": _GH})
     refusal = auth._Refused(401, json.dumps({"message": "Bad credentials"}))
     monkeypatch.setattr(auth, "_request", Transport(refusal))
@@ -434,7 +456,9 @@ def test_401_on_the_copilot_exchange_asks_for_interactive_setup(auth, ctx, clock
     assert _GH not in str(caught.value)
 
 
-def test_403_on_the_copilot_exchange_is_an_exchange_error(auth, ctx, clock, monkeypatch):
+def test_403_on_the_copilot_exchange_is_an_exchange_error(
+    auth, ctx, clock, monkeypatch
+):
     auth.EXCHANGE.install(ctx, {"github_token": _GH})
     refusal = auth._Refused(403, json.dumps({"message": f"no copilot for {_GH}"}))
     monkeypatch.setattr(auth, "_request", Transport(refusal))
@@ -451,7 +475,9 @@ def test_403_on_the_copilot_exchange_is_an_exchange_error(auth, ctx, clock, monk
 def test_an_existing_github_token_is_used_as_input_and_never_persisted(
     auth, clock, monkeypatch, tmp_path
 ):
-    ctx = AuthContext(provider="copilot", state_dir=str(tmp_path / "state"), input_key=_GH)
+    ctx = AuthContext(
+        provider="copilot", state_dir=str(tmp_path / "state"), input_key=_GH
+    )
     transport = Transport(_copilot_token(), _copilot_token())
     monkeypatch.setattr(auth, "_request", transport)
 
