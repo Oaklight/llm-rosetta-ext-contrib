@@ -30,7 +30,6 @@ def test_metadata_is_experimental_and_names_the_shim():
     plugin = yaml.safe_load((_ROOT / "plugin.yaml").read_text(encoding="utf-8"))
     assert plugin["id"] == "github_copilot"
     assert plugin["maturity"] == "experimental"
-    assert plugin["version"] == "0.1.0"
     assert plugin["tags"] == ["tier:subscription", "auth:device"]
     assert plugin["provides"]["shims"] == [
         "github_copilot--chat_completions",
@@ -41,7 +40,7 @@ def test_metadata_is_experimental_and_names_the_shim():
     ]
 
     pyproject = (_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'version = "0.1.0"' in pyproject
+    assert f'version = "{plugin["version"]}"' in pyproject
     assert 'requires-python = ">=3.10"' in pyproject
 
 
