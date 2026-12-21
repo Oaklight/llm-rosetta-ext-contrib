@@ -26,6 +26,7 @@ packages = [
 [tool.setuptools.package-data]
 "llm_rosetta_ext.github_copilot" = ["README_en.md", "README_zh.md", 
     "chat/llm/provider.yaml",
+    "chat/llm/transforms.py",
     "decisions/openai_decisions/provider.yaml",
     "decisions/openai_decisions/transforms.py",
     "decisions/systemone/provider.yaml",

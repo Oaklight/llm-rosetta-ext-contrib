@@ -553,10 +553,10 @@ class TestFIMBridgeTransport:
         shim = get_shim(FIM)
         assert shim is not None
         assert shim.connection.transport == "fim_bridge"
-        assert set(TRANSPORTS) == {"fim_bridge"}
+        assert set(TRANSPORTS) == {"fim_bridge", "copilot_http"}
         assert callable(TRANSPORTS["fim_bridge"])
         plugin = yaml.safe_load((ROOT / "plugin.yaml").read_text(encoding="utf-8"))
-        assert plugin["provides"]["transports"] == ["fim_bridge"]
+        assert plugin["provides"]["transports"] == ["fim_bridge", "copilot_http"]
         instance = TRANSPORTS["fim_bridge"](timeout=3.5)
         assert isinstance(instance, FIMBridgeTransport)
         assert instance.timeout == 3.5

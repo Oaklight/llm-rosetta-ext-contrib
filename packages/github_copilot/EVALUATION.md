@@ -193,3 +193,21 @@ Quota before these checks: completions 1954, chat 200/200, premium 0/0. All call
 Call accounting: 8 completions calls total in this follow-up: 1 turn-6 recheck, 1 injection probe, 2 raw diagnostic reads of empty/conversational responses, 1 first agentic attempt that stopped after step 1 because the client-side script reused a one-shot pipeline, and 3 calls for the full agentic task (the script was fixed and rerun). A later quota snapshot showed completions 1946 (1954 → 1946, −8), chat 200/200, premium 0/0; immediate snapshots around the agentic run lagged and showed unchanged 1950. No free/unlimited claim. Offline suite at this change: 132 tests passed (`python -m pytest packages/github_copilot -q`).
 
 Limitations remain: one account and engine, emulated prompt-level tool semantics, no native usage/model echo, single choice output, text-only FIM (no proven image path), and role-delimiter escaping does not make user text safe from semantic prompt injection.
+
+## 12. Reasoning and vision support checks (2026-12-20)
+
+The native `github_copilot--chat_completions` leaf now declares `default_capabilities: [text, vision, tools, reasoning]`, reasoning effort range `low..max`, a `thinking` budget → `thinking_budget` request transform, response aliases (`reasoning_text`/`reasoning_content`/`reasoning`) → `reasoning_content`, and the `copilot_http` transport adding `Copilot-Vision-Request` and `X-Initiator` from the request body. The FIM prototype remains text-only and has no image or reasoning path.
+
+Bounded live probes on the same individual `free_limited_copilot` account, sequential and at normal rate; no retry loop or quota workaround. Five chat POSTs reached upstream (three 400 model errors, two vision 200s) and two `/models` reads were made. No quota snapshot was taken in this follow-up.
+
+| Check | Result |
+|:---|:---|
+| Gateway `/models` | `github-copilot-chat/gpt-4.1` advertised `capabilities: ["text", "tools"]`; `github-copilot/gpt-41-copilot` advertised `["text"]`. |
+| Gateway vision request | `POST /chat/completions` with a 16×16 red PNG data URL on `github-copilot-chat/gpt-4.1` answered HTTP 400 `every candidate lacks: vision` before upstream; the deployment's explicit model capabilities block vision until updated to include `vision`. |
+| Upstream `/models` catalog | HTTP 200, 47 entries; supports keys include `reasoning_effort`, `vision`, `adaptive_thinking`, `max_thinking_budget` and `min_thinking_budget`. |
+| Direct `gpt-4.1` vision with dynamic headers | Blue 16×16 PNG data URL plus `Copilot-Vision-Request: true`, `X-Initiator: user`: HTTP 200, content `Blue`, model `gpt-4.1-2025-04-14`, finish `stop`, usage prompt 274 / completion 1 / total 275. |
+| `copilot_http` streaming vision | Red 16×16 PNG data URL through the new transport with `stream: true`: HTTP 200, 4 chunks, text `Red.`, finish `stop`, model `gpt-4.1-2025-04-14`. |
+| Direct `gpt-4.1` with `reasoning_effort: "high"` | HTTP 400 `invalid_reasoning_effort`: `reasoning_effort "high" was provided, but model gpt-4.1-2025-04-14 does not support reasoning effort`. |
+| Direct reasoning models | `gpt-5.6-luna` and `gpt-5.6-luna-free-auto` with `reasoning_effort: "low"` both answered HTTP 400 `model_not_supported`; the live reasoning response shape was not observable on this account. |
+
+Limits: reasoning response normalization and `thinking_budget` mapping are verified by offline pipeline/transform tests and upstream fork source, not by a live reasoning-model response here; vision was verified only with two synthetic solid-color 16×16 PNGs and only for `gpt-4.1`; dynamic-header effects on usage attribution remain unverified. Offline suite: 172 tests passed (`python -m pytest packages/github_copilot -q`).

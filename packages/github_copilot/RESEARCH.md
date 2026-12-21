@@ -263,6 +263,23 @@ Operational caveats to keep in mind:
 - The quota probe has no embeddings or decisions bucket to show; its three windows are chat, completions and premium interactions only. Before/after snapshots around the bounded probes were identical. Do not infer free or unlimited embeddings/decisions from a 200 response or from bucket absence.
 - The FIM prototype's flattened prompt has no enforcement of prompt length; the official client default was 500 max tokens, but server limits and truncation behavior were not measured. Chat-quality claims and native tool semantics are not claimed; the adapter is emulated prompt-level protocol adaptation. `n > 1` returns choice 0 only (warning).
 - The account snapshot's `premium_interactions` bucket is not included (0 of 0), not an exhausted paid pool.
-- The native chat/embedding/decision HTTP lanes still lack dynamic per-request headers (`X-Initiator`, `Copilot-Vision-Request`). The FIM `fim_bridge` transport also does not implement them and remains text-only; native `gpt-4.1` vision was verified only for two synthetic PNG probes, not FIM.
+- The native chat/embedding/decision HTTP lanes originally lacked dynamic per-request headers (`X-Initiator`, `Copilot-Vision-Request`); the 2026-12-20 follow-up implements them for the native chat lane through `copilot_http` (see section 4). The FIM `fim_bridge` transport still does not implement them and remains text-only; native `gpt-4.1` vision was verified only for synthetic PNG probes, not FIM.
 - Only one individual account was probed. Business/enterprise hosts, policies, quotas and model access can differ. Model IDs and metadata change without notice.
 - No bulk testing, quota bypass, publish or deployment was performed.
+
+## 4. Reasoning and vision follow-up (2026-12-20)
+
+Public sources inspected:
+- `ericc-ch/copilot-api` master `src/lib/api-config.ts` (`copilotHeaders` adds `copilot-vision-request: true` when `vision`), `src/services/copilot/create-chat-completions.ts` (sets `enableVision` from any `image_url` content part; older `X-Initiator` rule checks whether any message role is `assistant`/`tool`).
+- `hrz6976/copilot-api` dev (newer fork): `src/services/copilot/create-chat-completions.ts` derives `enableVision` the same way and sets `x-initiator` from the **last** message role; `src/lib/types/chat-completions.ts` carries `reasoning_effort`, `thinking_budget`, `max_completion_tokens` on requests and `reasoning_text`, `reasoning_content`, `reasoning_opaque`, `reasoning` on messages/deltas; `src/routes/messages/completions-translation.ts` maps Anthropic `thinking.budget_tokens` to `thinking_budget` and `output_config.effort` to `reasoning_effort`; `src/routes/messages/completions-stream-translation.ts` reads `reasoning_text ?? reasoning_content ?? reasoning` and `reasoning_opaque`; `src/routes/translation/chat-to-anthropic.ts` reads the same aliases.
+
+Live catalog (2026-12-20, `GET https://api.githubcopilot.com/models`, 47 entries): `capabilities.supports` keys are `adaptive_thinking`, `dimensions`, `max_thinking_budget`, `min_thinking_budget`, `parallel_tool_calls`, `reasoning_effort`, `streaming`, `structured_outputs`, `tool_calls`, `vision`. Per-model `reasoning_effort` arrays vary (for example `gpt-5.6-luna`: `none,low,medium,high,xhigh,max`; `kimi-k3-base`: `low,high,max`). Chat entries carry `vision: true` with image limits.
+
+Live probes on one `free_limited_copilot` account:
+- Gateway `github-copilot-chat/gpt-4.1` advertises `capabilities: ["text","tools"]`; a vision request is rejected by the gateway before upstream with `every candidate lacks: vision`.
+- Direct upstream `gpt-4.1` with a 16×16 blue PNG data URL and `Copilot-Vision-Request: true` + `X-Initiator: user`: HTTP 200, content `Blue`, model `gpt-4.1-2025-04-14`, usage prompt 274 / completion 1 / total 275.
+- Streaming red PNG through the new `copilot_http` transport: HTTP 200, 4 chunks, text `Red.`.
+- Direct upstream `gpt-4.1` with `reasoning_effort: "high"`: HTTP 400 `invalid_reasoning_effort` (`does not support reasoning effort`).
+- Direct upstream `gpt-5.6-luna` and `gpt-5.6-luna-free-auto` with `reasoning_effort: "low"`: HTTP 400 `model_not_supported`; no live reasoning response field was observed on this account.
+
+Implementation boundary: the native chat lane gets `default_capabilities: [text, vision, tools, reasoning]`, `reasoning_effort` range `low..max`, `thinking` budget → `thinking_budget`, response alias normalization to `reasoning_content`, and the `copilot_http` transport for the two dynamic headers. The FIM lane remains text-only with no image or reasoning path.
