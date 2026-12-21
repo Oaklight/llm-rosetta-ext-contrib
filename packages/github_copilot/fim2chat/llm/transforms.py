@@ -91,7 +91,9 @@ def _content_text(content: Any) -> str:
             else:
                 parts.append(
                     escape_role_markers(
-                        json.dumps(part, ensure_ascii=False, sort_keys=True, default=str)
+                        json.dumps(
+                            part, ensure_ascii=False, sort_keys=True, default=str
+                        )
                     )
                 )
         return "\n".join(parts)
@@ -118,9 +120,7 @@ def _render_tool_calls(tool_calls: Any) -> str:
                 arguments, ensure_ascii=False, sort_keys=True, default=str
             )
         rendered.append(
-            escape_role_markers(
-                f"[tool_call id={ident!r} name={name!r}] {arguments}"
-            )
+            escape_role_markers(f"[tool_call id={ident!r} name={name!r}] {arguments}")
         )
     return "\n".join(rendered)
 
@@ -201,9 +201,9 @@ def serialize_tool_prompt(tools: Any, *, requirement: str | None = None) -> str:
     lines = [
         "Available tools (JSON schemas):",
         escape_role_markers(json.dumps(specs, ensure_ascii=False, sort_keys=True)),
-        'If tool use is needed, reply ONLY with one JSON object of the form '
+        "If tool use is needed, reply ONLY with one JSON object of the form "
         '{"tool_calls":[{"name":"<tool name>","arguments":{...}}]} '
-        "(one or more entries; a single {\"tool_call\":{\"name\":...,\"arguments\":{...}}} is also accepted). "
+        '(one or more entries; a single {"tool_call":{"name":...,"arguments":{...}}} is also accepted). '
         "If no tool is needed, reply with plain text and do not output a tool_calls object. "
         "This is prompt-level text emulation, not a native tool call.",
     ]
@@ -278,15 +278,25 @@ def _schema_error(value: Any, schema: Any, path: str = "$") -> str | None:
     if isinstance(enum, list) and value not in enum:
         return f"{path}: value {value!r} not in enum"
     min_length = schema.get("minLength")
-    if isinstance(min_length, int) and isinstance(value, str) and len(value) < min_length:
+    if (
+        isinstance(min_length, int)
+        and isinstance(value, str)
+        and len(value) < min_length
+    ):
         return f"{path}: expected length >= {min_length}"
     max_length = schema.get("maxLength")
-    if isinstance(max_length, int) and isinstance(value, str) and len(value) > max_length:
+    if (
+        isinstance(max_length, int)
+        and isinstance(value, str)
+        and len(value) > max_length
+    ):
         return f"{path}: expected length <= {max_length}"
     return None
 
 
-def parse_prompt_tool_calls(text: str, tools: Any, *, required_name: str | None = None) -> dict[str, Any]:
+def parse_prompt_tool_calls(
+    text: str, tools: Any, *, required_name: str | None = None
+) -> dict[str, Any]:
     """Parse strict/fenced prompt-level JSON into one or more validated calls."""
     specs = _normalize_tool_specs(tools)
     by_name = {spec["name"]: spec for spec in specs}
@@ -310,12 +320,20 @@ def parse_prompt_tool_calls(text: str, tools: Any, *, required_name: str | None 
         return {"valid": False, "strict_json": False, "reason": f"invalid JSON: {exc}"}
     strict = not extracted_fence
     if not isinstance(obj, dict):
-        return {"valid": False, "strict_json": strict, "reason": "top-level JSON must be an object"}
+        return {
+            "valid": False,
+            "strict_json": strict,
+            "reason": "top-level JSON must be an object",
+        }
     if set(obj) == {"tool_call"}:
         raw_calls = [obj["tool_call"]]
     elif set(obj) == {"tool_calls"}:
         if not isinstance(obj["tool_calls"], list) or not obj["tool_calls"]:
-            return {"valid": False, "strict_json": strict, "reason": "tool_calls must be a non-empty array"}
+            return {
+                "valid": False,
+                "strict_json": strict,
+                "reason": "tool_calls must be a non-empty array",
+            }
         raw_calls = obj["tool_calls"]
     else:
         return {
@@ -324,7 +342,11 @@ def parse_prompt_tool_calls(text: str, tools: Any, *, required_name: str | None 
             "reason": 'top-level must be {"tool_call": ...} or {"tool_calls": [...]}',
         }
     if len(raw_calls) > 32:
-        return {"valid": False, "strict_json": strict, "reason": "too many tool calls (max 32)"}
+        return {
+            "valid": False,
+            "strict_json": strict,
+            "reason": "too many tool calls (max 32)",
+        }
     calls: list[dict[str, Any]] = []
     for index, call in enumerate(raw_calls):
         if not isinstance(call, dict) or set(call) != {"name", "arguments"}:
@@ -335,7 +357,11 @@ def parse_prompt_tool_calls(text: str, tools: Any, *, required_name: str | None 
             }
         name = call["name"]
         if not isinstance(name, str) or name not in by_name:
-            return {"valid": False, "strict_json": strict, "reason": f"unknown tool {name!r}"}
+            return {
+                "valid": False,
+                "strict_json": strict,
+                "reason": f"unknown tool {name!r}",
+            }
         if required_name is not None and name != required_name:
             return {
                 "valid": False,
@@ -393,7 +419,9 @@ def _combine_stops(raw_stop: Any, nonce: str) -> list[str]:
     return ordered
 
 
-def _tool_choice_meta(raw: Any, tools: list[dict[str, Any]]) -> tuple[dict[str, Any], str | None]:
+def _tool_choice_meta(
+    raw: Any, tools: list[dict[str, Any]]
+) -> tuple[dict[str, Any], str | None]:
     if raw is None:
         return {"mode": "auto"}, None
     if isinstance(raw, str):
@@ -416,7 +444,9 @@ def chat_to_fim(body: dict[str, Any], *, nonce: str | None = None) -> dict[str, 
         return body  # already FIM-shaped (idempotent)
     nonce = nonce or secrets.token_hex(8)
     normalized_tools = _normalize_tool_specs(body.get("tools"))
-    choice_meta, required_name = _tool_choice_meta(body.get("tool_choice"), normalized_tools)
+    choice_meta, required_name = _tool_choice_meta(
+        body.get("tool_choice"), normalized_tools
+    )
     mode = choice_meta["mode"]
     prompt = serialize_messages(body.get("messages"), nonce=nonce)
 
@@ -480,7 +510,11 @@ def chat_to_fim(body: dict[str, Any], *, nonce: str | None = None) -> dict[str, 
         max_tokens = FIM_DEFAULT_MAX_TOKENS
     fim["max_tokens"] = max_tokens
     for key in ("temperature", "top_p"):
-        if key in body and isinstance(body[key], (int, float)) and not isinstance(body[key], bool):
+        if (
+            key in body
+            and isinstance(body[key], (int, float))
+            and not isinstance(body[key], bool)
+        ):
             fim[key] = body[key]
     n = body.get("n")
     fim["n"] = n if _is_int(n) and n > 0 else 1
@@ -496,7 +530,9 @@ def chat_to_fim(body: dict[str, Any], *, nonce: str | None = None) -> dict[str, 
         fim["stop"] = [f"<|rosetta:{nonce}:"]
     fim[META_KEY] = {
         "engine": FIM_ENGINE_MODEL,
-        "model": body.get("model") if isinstance(body.get("model"), str) and body.get("model") else FIM_ENGINE_MODEL,
+        "model": body.get("model")
+        if isinstance(body.get("model"), str) and body.get("model")
+        else FIM_ENGINE_MODEL,
         "nonce": nonce,
         "tools": normalized_tools,
         "tool_choice": choice_meta,
@@ -515,7 +551,10 @@ def fim_to_chat_chunk(chunk: dict[str, Any]) -> dict[str, Any]:
     choices = chunk.get("choices")
     if not isinstance(choices, list):
         return chunk
-    if any(isinstance(choice, dict) and ("delta" in choice or "message" in choice) for choice in choices):
+    if any(
+        isinstance(choice, dict) and ("delta" in choice or "message" in choice)
+        for choice in choices
+    ):
         return chunk
     if not any(isinstance(choice, dict) and "text" in choice for choice in choices):
         return chunk
@@ -561,6 +600,4 @@ def model_list_transform(
 
 
 post_ir_transforms = (NamedTransform(chat_to_fim, "chat_to_fim()"),)
-response_body_transforms = (
-    NamedTransform(fim_to_chat_chunk, "fim_to_chat_chunk()"),
-)
+response_body_transforms = (NamedTransform(fim_to_chat_chunk, "fim_to_chat_chunk()"),)

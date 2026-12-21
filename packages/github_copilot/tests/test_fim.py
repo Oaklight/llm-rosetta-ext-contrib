@@ -48,10 +48,7 @@ class TestTheLaneDeclaration:
         assert fim.model_type == "llm"
         assert fim.format == "chat_completions"
         assert fim.connection.base_url == "https://copilot-proxy.githubusercontent.com"
-        assert (
-            fim.connection.default_path
-            == "/v1/engines/gpt-41-copilot/completions"
-        )
+        assert fim.connection.default_path == "/v1/engines/gpt-41-copilot/completions"
         assert fim.connection.stream_required is True
         headers = fim.connection.headers or {}
         assert headers["openai-intent"] == "copilot-ghost"
@@ -90,7 +87,10 @@ class TestTheLaneDeclaration:
             [
                 {"id": "gpt-4.1", "capabilities": {"type": "chat"}},
                 {"id": "gpt-41-copilot", "capabilities": {"type": "completion"}},
-                {"id": "text-embedding-3-small", "capabilities": {"type": "embeddings"}},
+                {
+                    "id": "text-embedding-3-small",
+                    "capabilities": {"type": "embeddings"},
+                },
             ]
         )
         assert ids == ["gpt-41-copilot"]
@@ -120,7 +120,12 @@ class TestTheMessageSerialization:
                         }
                     ],
                 },
-                {"role": "tool", "tool_call_id": "call_1", "name": "read", "content": "ok"},
+                {
+                    "role": "tool",
+                    "tool_call_id": "call_1",
+                    "name": "read",
+                    "content": "ok",
+                },
             ],
             nonce="n1",
         )
@@ -322,7 +327,9 @@ class TestTheResponseRewrite:
 
     def test_streaming_chat_client_gets_text_and_stop_only(self, register):
         register("github_copilot")
-        pipeline = ConversionPipeline("chat_completions", "chat_completions", target_shim=FIM)
+        pipeline = ConversionPipeline(
+            "chat_completions", "chat_completions", target_shim=FIM
+        )
         pipeline.convert_request(
             {
                 "model": "gpt-41-copilot",
@@ -384,7 +391,9 @@ class TestTheResponseRewrite:
 
     def test_nonstream_client_folds_the_fim_stream(self, register):
         register("github_copilot")
-        pipeline = ConversionPipeline("chat_completions", "chat_completions", target_shim=FIM)
+        pipeline = ConversionPipeline(
+            "chat_completions", "chat_completions", target_shim=FIM
+        )
         pipeline.convert_request(
             {
                 "model": "gpt-41-copilot",

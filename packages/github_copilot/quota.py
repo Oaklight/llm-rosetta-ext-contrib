@@ -195,9 +195,7 @@ class GitHubCopilotQuota:
                 "the GitHub usage reply named no chat, completions or premium window"
             )
         plan = (
-            body.get("copilot_plan")
-            or body.get("access_type_sku")
-            or body.get("plan")
+            body.get("copilot_plan") or body.get("access_type_sku") or body.get("plan")
         )
         return (plan if isinstance(plan, str) and plan else None), windows
 
@@ -228,7 +226,11 @@ class GitHubCopilotQuota:
             )
         if status_code == 403:
             text = vendor_message(body).lower()
-            if "rate limit" in text or "rate-limit" in text or "too many requests" in text:
+            if (
+                "rate limit" in text
+                or "rate-limit" in text
+                or "too many requests" in text
+            ):
                 return InBandSignal(
                     window=None,
                     cooldown_seconds=60,

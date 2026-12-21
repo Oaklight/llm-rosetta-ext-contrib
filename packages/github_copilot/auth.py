@@ -333,7 +333,9 @@ def _state_dir(ctx: AuthContext) -> Path:
     """
     if ctx.state_dir:
         return Path(ctx.state_dir)
-    return Path.home() / ".config" / "llm-rosetta" / "github_copilot" / _slug(ctx.provider)
+    return (
+        Path.home() / ".config" / "llm-rosetta" / "github_copilot" / _slug(ctx.provider)
+    )
 
 
 def _record_path(ctx: AuthContext) -> Path:
@@ -412,7 +414,9 @@ def _read_record(ctx: AuthContext) -> dict[str, Any]:
             f"no GitHub Copilot sign-in at {path}; run the device sign-in or supply a GitHub token"
         ) from exc
     except (OSError, json.JSONDecodeError) as exc:
-        raise AuthExchangeError(f"credential record at {path} is unreadable: {exc}") from exc
+        raise AuthExchangeError(
+            f"credential record at {path} is unreadable: {exc}"
+        ) from exc
     if not isinstance(record, dict):
         raise AuthExchangeError(f"credential record at {path} is not an object")
     if _valid_token(record.get("github_token")) is None:
@@ -528,7 +532,9 @@ def _start_device(ctx: AuthContext) -> dict[str, Any]:
     return pending
 
 
-def _device_error_payload(payload: Mapping[str, Any] | None) -> tuple[str | None, str | None]:
+def _device_error_payload(
+    payload: Mapping[str, Any] | None,
+) -> tuple[str | None, str | None]:
     """Return ``(error_code, description)`` from a device-token answer."""
     if not isinstance(payload, Mapping):
         return None, None
@@ -583,7 +589,9 @@ def _poll_device(
 
     error, description = _device_error_payload(answer)
     if error == "slow_down":
-        interval = min(MAX_INTERVAL, _interval(pending.get("interval")) + SLOW_DOWN_STEP)
+        interval = min(
+            MAX_INTERVAL, _interval(pending.get("interval")) + SLOW_DOWN_STEP
+        )
         pending = {**pending, "interval": interval}
         _save_pending(ctx, pending)
         return None, pending
@@ -610,9 +618,7 @@ def _poll_device(
 # ---------------------------------------------------------------------------
 
 
-def _token_times(
-    payload: Mapping[str, Any], now: float
-) -> tuple[float, float]:
+def _token_times(payload: Mapping[str, Any], now: float) -> tuple[float, float]:
     """Return ``(expires_at, refresh_at)`` from a Copilot token answer.
 
     ``expires_at`` is the vendor's own expiry when it names one; the refresh

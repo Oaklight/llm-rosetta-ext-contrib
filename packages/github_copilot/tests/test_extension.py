@@ -112,9 +112,7 @@ def test_the_shim_loads_with_its_exchange_headers_and_probe(register):
 
 def test_chat_completions_request_with_tools_round_trips(register):
     register("github_copilot")
-    pipeline = ConversionPipeline(
-        "messages", "chat_completions", target_shim=SHIM
-    )
+    pipeline = ConversionPipeline("messages", "chat_completions", target_shim=SHIM)
     converted = pipeline.convert_request(
         {
             "model": "gpt-4.1",
@@ -177,7 +175,10 @@ def test_chat_completions_stream_handles_tool_call_deltas(register):
                                 "index": 0,
                                 "id": "call_1",
                                 "type": "function",
-                                "function": {"name": "read_file", "arguments": "{\"path\":"},
+                                "function": {
+                                    "name": "read_file",
+                                    "arguments": '{"path":',
+                                },
                             }
                         ],
                     },
@@ -196,7 +197,9 @@ def test_chat_completions_stream_handles_tool_call_deltas(register):
                 {
                     "index": 0,
                     "delta": {
-                        "tool_calls": [{"index": 0, "function": {"arguments": "\"a.txt\"}"}}]
+                        "tool_calls": [
+                            {"index": 0, "function": {"arguments": '"a.txt"}'}}
+                        ]
                     },
                     "finish_reason": "tool_calls",
                 }
