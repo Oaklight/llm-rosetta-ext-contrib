@@ -127,7 +127,7 @@ Added R1
 
 ## 配置
 
-原生 lane 默认使用个人版 Copilot host `https://api.githubcopilot.com`。商业版或企业版套餐可能需要把对应的 host(`https://api.business.githubcopilot.com` 或 `https://api.enterprise.githubcopilot.com`)设置为 provider 的 `base_url`;`copilot-api` 根据账号类型标志选择它,而本扩展不做推断。模型平面的 URL 模板是 `{base_url}` 加上 lane 的 `default_path`:chat 为 `/chat/completions`,embeddings 为 `/embeddings`,OpenAI Decisions 为 `/v1/decisions`,System One 为 `/v1/systemone`;模型列表为 `connection.models_path`。FIM 原型叶子把 `base_url` 覆盖为 `https://copilot-proxy.githubusercontent.com`,把 `default_path` 覆盖为 `/v1/engines/gpt-41-copilot/completions`,并选择 `transport: fim_bridge`;仅将其配置为单独的可选 provider。
+原生 lane 默认使用个人版 Copilot host `https://api.githubcopilot.com`。商业版或企业版套餐可能需要把对应的 host(`https://api.business.githubcopilot.com` 或 `https://api.enterprise.githubcopilot.com`)设置为 provider 的 `base_url`;`copilot-api` 根据账号类型标志选择它,而本扩展不做推断。网关按格式的 URL 模板构造请求地址(`{base_url}/chat/completions`、`{base_url}/embeddings` 等),不读取 shim 的 `connection.default_path`;模型列表为 `connection.models_path`。FIM 原型叶子选择 `base_url` `https://copilot-proxy.githubusercontent.com` 和 `transport: fim_bridge`,但其引擎路径 `/v1/engines/gpt-41-copilot/completions` 不是 chat 格式的默认路径,因此 provider 条目必须像下面示例那样设置 `url_template`(和 `base_url`)。仅将其配置为单独的可选 provider。
 
 ```jsonc
 {
@@ -146,7 +146,10 @@ Added R1
       // or "github_copilot--openai_decisions" for /v1/decisions
     },
     "copilot_fim_experiment": {
-      "type": "github_copilot--fim_chat_completions"
+      "type": "github_copilot--fim_chat_completions",
+      "base_url": "https://copilot-proxy.githubusercontent.com",
+      // the engine path is not the chat format's default, so name it:
+      "url_template": "{base_url}/v1/engines/gpt-41-copilot/completions"
       // separate, lossy, opt-in; never configured as the default chat provider
     }
   },

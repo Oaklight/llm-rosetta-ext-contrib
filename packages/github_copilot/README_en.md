@@ -127,7 +127,7 @@ The extension does not proxy model traffic itself. Model-plane errors (for examp
 
 ## Configuration
 
-The native lanes default to the individual Copilot host `https://api.githubcopilot.com`. A business or enterprise plan may need the matching host (`https://api.business.githubcopilot.com` or `https://api.enterprise.githubcopilot.com`) set as the provider's `base_url`; `copilot-api` selects this from an account-type flag, which this extension does not infer. The model-plane URL template is `{base_url}` plus the lane's `default_path`: `/chat/completions` for chat, `/embeddings` for embeddings, `/v1/decisions` for OpenAI Decisions and `/v1/systemone` for System One; the listing is `connection.models_path`. The FIM prototype leaf overrides `base_url` to `https://copilot-proxy.githubusercontent.com`, `default_path` to `/v1/engines/gpt-41-copilot/completions`, and selects `transport: fim_bridge`; configure it only as a separate opt-in provider.
+The native lanes default to the individual Copilot host `https://api.githubcopilot.com`. A business or enterprise plan may need the matching host (`https://api.business.githubcopilot.com` or `https://api.enterprise.githubcopilot.com`) set as the provider's `base_url`; `copilot-api` selects this from an account-type flag, which this extension does not infer. The gateway builds the request URL from the format's URL template (`{base_url}/chat/completions`, `{base_url}/embeddings`, ...), not from a shim's `connection.default_path`; the listing is `connection.models_path`. The FIM prototype leaf selects `base_url` `https://copilot-proxy.githubusercontent.com` and `transport: fim_bridge`, but its engine path `/v1/engines/gpt-41-copilot/completions` is not the chat format's default path, so the provider entry must set `url_template` (and `base_url`) as in the example below. Configure it only as a separate opt-in provider.
 
 ```jsonc
 {
@@ -146,7 +146,10 @@ The native lanes default to the individual Copilot host `https://api.githubcopil
       // or "github_copilot--openai_decisions" for /v1/decisions
     },
     "copilot_fim_experiment": {
-      "type": "github_copilot--fim_chat_completions"
+      "type": "github_copilot--fim_chat_completions",
+      "base_url": "https://copilot-proxy.githubusercontent.com",
+      // the engine path is not the chat format's default, so name it:
+      "url_template": "{base_url}/v1/engines/gpt-41-copilot/completions"
       // separate, lossy, opt-in; never configured as the default chat provider
     }
   },
