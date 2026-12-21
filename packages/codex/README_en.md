@@ -14,7 +14,7 @@ work" until you have run the checks under "Verification" below.
 
 ## What it is — and is not
 
-This is **not** the SIWC (`openai_chatgpt`) lane. That lane signs in as a
+This is **not** the SIWC (`chatgpt`) lane. That lane signs in as a
 ChatGPT _app_ (`chatgpt.tokens.use.direct`), which OpenAI refuses to let read
 quota and offers only the `/v1` API. This lane is the **Codex route**: it
 reuses the credential the Codex CLI keeps on disk and talks to
@@ -64,7 +64,7 @@ Request details:
 
 `quota.probe: codex` reads `GET https://chatgpt.com/backend-api/wham/usage`
 with the same token and `chatgpt-account-id` header. Windows, resets, plan
-and credits are parsed the same way as the `openai_chatgpt` unpacker. The
+and credits are parsed the same way as the `chatgpt` unpacker. The
 reading is **not** verified yet (no Codex credential was available to this
 change's author at evaluation time); see "Verification".
 
@@ -97,4 +97,4 @@ Record the date and outcome here when you do.
 Route A is what magpie (yetone/magpie), opencode, Hermes and openclaw do;
 magpie and Hermes document the `/wham/usage` and `/wham/usage/chatpass/apps`
 reads. The SIWC twin logic (reading the same quota through a matched Codex
-sign-in) lives in the sibling `openai_chatgpt` extension's `quota.py`.
+sign-in) lives in the sibling `chatgpt` extension's `quota.py`.
