@@ -26,29 +26,45 @@
 
 ## 认证与 token 生命周期
 
-该交换支持两条路径,且从不记录任何机密。
+该 shim 从不接触 GitHub 密码,也从不记录 token 或在摘要中返回 token。模型平面(`https://api.githubcopilot.com`)接受短期有效的 **Copilot bearer token**(`Authorization: Bearer <copilot_token>`)。该 token 由 **GitHub OAuth token** 在 `GET https://api.github.com/copilot_internal/v2/token` 交换得到。GitHub token 来自两条路径之一:shim 自己完成的 GitHub OAuth 设备登录,或运营者提供的已有 GitHub token。
 
 ### 1. 设备登录(默认)
 
-该 shim 实现标准的 GitHub OAuth device flow,使用公开的 client id `Iv1.b507a08c87ecfe98` 和 scope `read:user`(与 `copilot-api` 使用的常量相同):
+#### 网关管理端里的操作流程
 
-1. `POST https://github.com/login/device/code`,携带 `{client_id, scope}`,返回 `device_code`、`user_code`、`verification_uri`、`expires_in`、`interval`。`device_code` 是机密,只存放在 `pending-login.json`(权限 `0600`)中;管理端响应返回验证 URL 和用户码,绝不返回 device code。
-2. 轮询 `POST https://github.com/login/oauth/access_token`,携带 `{client_id, device_code, grant_type: "urn:ietf:params:oauth:grant-type:device_code"}`。`authorization_pending` 表示继续等待;`slow_down` 将间隔增加 5 秒(有上限);`expired_token`、`access_denied` 及其他终止性错误会清除 pending 文件并失败。
-3. 得到的 GitHub OAuth token 通过 `GET https://api.github.com/copilot_internal/v2/token` 交换为短期有效的 Copilot bearer token。该端点返回 `token`、`expires_at`(epoch 秒)和 `refresh_in`(秒)。GitHub token 以 `Authorization: token <github>` 加编辑器指纹 header 发送。
-4. 调用一次 `GET https://api.github.com/user`(尽力而为),用于获取显示用的登录名/账号 id。此处失败不会导致登录失败。
+1. 在管理面板中打开该 provider 的 **认证** 页,点击 **开始登录**(`POST /admin/api/config/providers/<provider>/credential/login`,即该交换的 `begin_login`)。面板显示验证 URL `https://github.com/login/device` 和一个用户码(例如 `ABCD-EFGH`),有效期 900 秒。`device_code` 是机密:它只保存在该 provider 凭据目录下的 `pending-login.json`(权限 `0600`)中;管理端响应只返回 URL 和用户码,绝不返回 device code。
+2. 在已登录拥有 Copilot 权限的 GitHub 账号的浏览器中打开该 URL,输入用户码并批准 GitHub Copilot Plugin 设备。重新开始登录会取代未完成的尝试。
+3. 点击 **完成登录**(`POST .../credential/login/callback`,即 `complete_login`)。设备流程没有重定向回调,因此这次点击只向 GitHub 轮询一次。在 GitHub 登记批准之前,轮询返回 `authorization_pending`,面板会提示登录尚未获批 —— 获批后再点一次。成功后 shim 执行下面的交换、保存记录,面板显示该账号已连接以及 Copilot token 的到期时间。
+4. **立即刷新** 会立即让该交换签发一个凭据(只执行下面的签发步骤,不重做设备登录)。**取消授权** 删除本地记录和任何待完成的登录并返回 `False`;GitHub 的公共设备登录客户端没有 client secret,无法调用应用的撤销端点,因此在用户到 GitHub Settings → Applications 撤销该应用之前,授权在 GitHub 一侧仍然有效。
 
-记录(`credential.json`,权限 `0600`,原子写入)位于网关提供的 `<data_dir>/shim-auth/<provider>` 目录下;当网关没有数据目录时,位于 `~/.config/llm-rosetta/github_copilot/<provider>`。因此两个已配置的 provider 绝不会共用一份记录。当厂商提供相应字段时,刷新截止时间为 `min(expires_at - 60, now + refresh_in - 60)`;`next_refresh_at()` 在本地暴露该值,网关的定时刷新器取该截止时间与 `connection.token_refresh_interval`(回退值 1800 秒)中较早者。刷新只重新执行 Copilot token 交换,不会重复 device flow。
+不经面板时,该交换的阻塞式 `login()` 会执行同样的设备登录(例如 `llm-rosetta-gateway credential <provider> --out …`),在其他机器上生成的记录可以通过 `PUT .../credential`(`install()`)安装。
+
+#### HTTP 交换
+
+所有调用均为 HTTPS,超时 20 秒,拒绝重定向(凭据绝不会被转发到其他主机),响应体上限 1 MiB。它们发送 `Accept: application/json` 和 `User-Agent: GitHubCopilotChat/0.26.7`;带 JSON 请求体时附加 `Content-Type: application/json`。公开 OAuth client id 为 `Iv1.b507a08c87ecfe98`,scope 为 `read:user`(与 `copilot-api` 使用的常量相同)。
+
+1. `POST https://github.com/login/device/code`,请求体 `{"client_id": "Iv1.b507a08c87ecfe98", "scope": "read:user"}`,返回 `device_code`、`user_code`、`verification_uri`、`expires_in`、`interval`。`device_code` 只保存在 `pending-login.json`(权限 `0600`)中。
+2. 轮询 `POST https://github.com/login/oauth/access_token`,请求体 `{"client_id", "device_code", "grant_type": "urn:ietf:params:oauth:grant-type:device_code"}`。`authorization_pending` 表示继续等待;`slow_down` 将轮询间隔增加 5 秒(上限 60 秒);`expired_token`、`access_denied` 及其他终止性设备错误会清除 pending 文件并失败。成功时返回 `access_token`(GitHub OAuth token)和 `token_type`。
+3. `GET https://api.github.com/copilot_internal/v2/token` 把 GitHub token 交换为 Copilot bearer token。GitHub token 以 `Authorization: token <github_token>`(不是 `Bearer`)发送,并附带编辑器指纹 header:`editor-version: vscode/1.104.3`、`editor-plugin-version: copilot-chat/0.26.7`、`x-github-api-version: 2025-04-01`、`x-vscode-user-agent-library-version: electron-fetch`。响应包含 `token`(Copilot bearer token)、`expires_at`(epoch 秒)、`refresh_in`(秒)和 `token_type`。
+4. 以相同 header 调用 `GET https://api.github.com/user`,尽力获取显示用的登录名 / 账号 id;此处失败不会导致登录失败。
+
+记录文件(`credential.json`,权限 `0600`,原子写入)保存 `github_token`、`copilot_token`、`expires_at`、`refresh_at`、`user`(第 4 步返回的 `login`/`id`/`name`,若存在)以及可选的 `token_type` / `scope`。它位于网关提供的 `<data_dir>/shim-auth/<provider>` 目录下,或当网关没有数据目录时位于 `~/.config/llm-rosetta/github_copilot/<provider>`,因此两个已配置的 provider 绝不共用一份记录。
+
+模型请求携带的是 Copilot token(`Authorization: Bearer <copilot_token>`)。GitHub token 绝不会发往 `api.githubcopilot.com`;shim 只在 `"github"` 凭据角色(`credential_for`)下提供它,额度探测在 `GET https://api.github.com/copilot_internal/user` 使用该角色。
+
+#### 刷新
+
+* 刷新截止时间为 `refresh_at = min(expires_at - 60, now + refresh_in - 60)`(厂商提供相应字段时各提前 60 秒),两者都缺失时回退为 `now + 1500 秒`。`next_refresh_at()` 在本地暴露它;网关的定时刷新器取它与 `connection.token_refresh_interval`(回退值 1800 秒)中较早者。上游 401 路径和面板的 **立即刷新** 也会调用该交换(401 重试有去抖,并只重试一次)。
+* 签发凭据时,只要记录仍在有效期内(`now < refresh_at` 且 `now < expires_at`),就返回已保存的 `copilot_token`。到期后,shim 只用已保存的 `github_token` 重做第 3 步,把新的 `copilot_token`、`expires_at` 和 `refresh_at` 写回记录并返回 —— 不会重做设备登录。
+* `copilot_internal/v2/token` 返回 `401` 表示已保存的 GitHub 授权被撤销或过期,抛出 `InteractiveSetupRequired`:需要重新登录。`403` 是带有已清洗厂商消息的 `AuthExchangeError`(例如没有 Copilot 授权)。
 
 ### 2. 已有的 GitHub token
 
-运营者可以把拥有 Copilot 权限的现有 GitHub token 作为 provider 的 `api_key` 或通过 `GITHUB_COPILOT_TOKEN` 提供。该交换设置 `consumes_key = True`,告知网关该密钥是交换的*输入*,而不是第二个静态凭据。该 token 在每次签发时被交换为 Copilot bearer token,本模块从不将其写入磁盘。因此这条路径没有本地账号身份(`account_id()` 返回 `None`),没有存储的刷新截止时间,且 `needs_interactive_setup()` 为 `False`。
+运营者可以把拥有 Copilot 权限的现有 GitHub token 作为 provider 的 `api_key` 或通过 `GITHUB_COPILOT_TOKEN` 提供。该交换设置 `consumes_key = True`,告知网关该密钥是交换的*输入*,而不是第二个静态凭据:网关把它作为 `AuthContext.input_key` 交给 shim,shim 在每次签发凭据时于第 3 步交换它。本模块从不把该 token 写入磁盘。因此这条路径没有本地账号身份(`account_id()` 返回 `None`),没有存储的刷新截止时间(`next_refresh_at()` 返回 `None`),且 `needs_interactive_setup()` 为 `False`。
 
 ### 错误与机密处理
 
-* Copilot token 交换返回 `401` 会抛出 `InteractiveSetupRequired`:存储的 GitHub 授权已被撤销/过期,必须由人重新登录。`403` 是带有已清洗厂商消息的 `AuthExchangeError`(例如没有 Copilot 授权)。
-* 所有已知机密(device code、GitHub token、Copilot token)在厂商错误文本被抛出前都会被清除。
-* 拒绝 HTTP 重定向,响应体上限为 1 MiB,每次调用的超时为 20 秒。
-* `revoke()` 删除本地记录和任何 pending 登录,并返回 `False`。GitHub 的公共 device-flow 客户端没有 client secret,无法调用该应用的 token 撤销端点;在用户到 GitHub Settings 中撤销该应用之前,该授权在 GitHub 一侧仍然有效。
+* 所有已知机密(device code、GitHub token、Copilot token)在厂商错误文本被抛出前都会被清除;不会记录任何 token,也不会在摘要中返回 token。`describe()` 只返回不含 token 的字段(`connected`、`expires_at`,以及存在时的 `user` 摘要)。
 
 ## 模型发现
 
@@ -113,7 +129,7 @@ Added R1
 
 ## 错误
 
-该扩展本身不代理模型流量。模型平面的错误(例如不支持的模型返回 400、401、403、429、5xx)由网关根据上游响应返回;上游错误响应体不做转换。401 路径会触发网关的被动凭据刷新,即重新交换已存储的 GitHub token;如果 GitHub 对此返回 401,则该交换会报告需要交互式登录。用量读取对 401/403/其他状态有自己的 `describe_error()` 措辞。
+该扩展本身不代理模型流量。模型平面的错误(例如不支持的模型返回 400、401、403、429、5xx)由网关根据上游响应返回;上游错误响应体不做转换。401 路径会触发网关的被动凭据刷新,即再次向该交换请求凭据:已保存的 Copilot token 在刷新截止时间之前会原样返回,过了截止时间才会用已存储的 GitHub token 重新交换 `copilot_internal/v2/token`;如果 GitHub 对此返回 401,则该交换会报告需要交互式登录。用量读取对 401/403/其他状态有自己的 `describe_error()` 措辞。
 
 ## 条款、隐私与账号风险
 
