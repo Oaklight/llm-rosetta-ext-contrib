@@ -3,7 +3,7 @@
 The Codex backend reports the plan's windows on the credential the lane
 uses, so unlike the SIWC lane this probe reads with the model credential
 itself and is not advisory.  Shape, headers and parsing mirror the
-``openai_chatgpt`` lane's probe; this copy is self-contained because an
+``chatgpt`` lane's probe; this copy is self-contained because an
 extension may not import another extension.
 """
 

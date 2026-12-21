@@ -12,7 +12,7 @@
 
 ## 它是什么，不是什么
 
-这**不是** SIWC（`openai_chatgpt`）lane。该 lane 以 ChatGPT _app_ 的身份登录
+这**不是** SIWC（`chatgpt`）lane。该 lane 以 ChatGPT _app_ 的身份登录
 （`chatgpt.tokens.use.direct`），OpenAI 不允许它读取配额，只提供 `/v1` API。
 本 lane 走的是 **Codex 路由**：它复用 Codex CLI 保存在磁盘上的凭据，
 并访问 `https://chatgpt.com/backend-api/codex`，即 Codex app 使用的同一接口。
@@ -57,7 +57,7 @@ Codex app 会被拒绝的时候，它也恰好会被拒绝。
 
 `quota.probe: codex` 使用相同的 token 和 `chatgpt-account-id` 请求头读取
 `GET https://chatgpt.com/backend-api/wham/usage`。窗口、重置时间、plan 和 credits
-的解析方式与 `openai_chatgpt` 的 unpacker 相同。该读数**尚未**验证
+的解析方式与 `chatgpt` 的 unpacker 相同。该读数**尚未**验证
 （本次变更的作者在评估时没有可用的 Codex 凭据）；参见"验证"。
 
 ## 限制与说明
@@ -86,4 +86,4 @@ Codex app 会被拒绝的时候，它也恰好会被拒绝。
 
 路线 A 与 magpie（yetone/magpie）、opencode、Hermes 和 openclaw 的做法一致；
 magpie 和 Hermes 记录了对 `/wham/usage` 和 `/wham/usage/chatpass/apps` 的读取。
-SIWC 的对应逻辑（通过匹配的 Codex 登录读取同一配额）位于同级 `openai_chatgpt` 扩展的 `quota.py` 中。
+SIWC 的对应逻辑（通过匹配的 Codex 登录读取同一配额）位于同级 `chatgpt` 扩展的 `quota.py` 中。
