@@ -25,27 +25,30 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-
 from llm_rosetta.contracts.transport import (
+    LaneAbandonedError,
+    LaneRequestContext,
+    LaneSaturatedError,
     UpstreamConnectionError,
     UpstreamTimeoutError,
+    use_lane_request_context,
 )
 from llm_rosetta_ext.claude.transport import ClaudeCliTransport
 from llm_rosetta_ext.claude.transport import transport as claude_cli
+from llm_rosetta_ext.claude.transport.relay import Relay, RelayError
 from llm_rosetta_ext.claude.transport.transport import (
     ClaudeOptions,
     ClaudeOptionsError,
+    InvalidRequestError,
     _quota_update,
     _response_body,
     _signal_tree,
     _with_system_reminder,
-    InvalidRequestError,
     build_frames,
     conversation_session_id,
     make_restorer,
     parse_options,
 )
-from llm_rosetta_ext.claude.transport.relay import Relay, RelayError
 
 #: A minimal stand-in for ``claude``: it reads every frame, notes what it saw,
 #: then answers according to ``FAKE_CLI_MODE``.
@@ -431,6 +434,10 @@ def _provider(
     args: tuple[str, ...] = (),
     upstream: str | None = None,
     processes: int | None = None,
+    max_pending: int | None = None,
+    global_max_pending: int | None = None,
+    global_processes: int | None = None,
+    queue_timeout: float | None = None,
     system_prompt: str | None = None,
 ) -> FakeProvider:
     """A keyless lane whose CLI is the fake one."""
@@ -445,6 +452,14 @@ def _provider(
         options["upstream"] = upstream
     if processes is not None:
         options["processes"] = processes
+    if max_pending is not None:
+        options["max_pending"] = max_pending
+    if global_max_pending is not None:
+        options["global_max_pending"] = global_max_pending
+    if global_processes is not None:
+        options["global_processes"] = global_processes
+    if queue_timeout is not None:
+        options["queue_timeout"] = queue_timeout
     if system_prompt is not None:
         options["system_prompt"] = system_prompt
     return FakeProvider(transport_options=options)
@@ -459,6 +474,20 @@ def _log(path: Path) -> list[dict]:
         for line in path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
+
+
+async def _wait_for(predicate, timeout: float = 10.0) -> None:
+    """Poll *predicate* until it is true, or fail after *timeout* seconds.
+
+    A loaded CI runner can take longer than a fixed sleep to spawn a child;
+    the assertion stays exact, only the wait becomes condition-based.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        await asyncio.sleep(0.02)
+    assert predicate()
 
 
 def _start(path: Path) -> dict:
@@ -1927,14 +1956,14 @@ class TestTurn:
         )
         second = None
         try:
-            await asyncio.sleep(0.4)
-            boots = [entry for entry in _log(log) if entry["kind"] == "boot"]
-            assert len(boots) == 1
+            await _wait_for(
+                lambda: len([e for e in _log(log) if e["kind"] == "boot"]) == 1
+            )
             await first.close()
             second = await second_task
-            await asyncio.sleep(0.3)
-            boots = [entry for entry in _log(log) if entry["kind"] == "boot"]
-            assert len(boots) == 2
+            await _wait_for(
+                lambda: len([e for e in _log(log) if e["kind"] == "boot"]) == 2
+            )
         finally:
             if not second_task.done():
                 second_task.cancel()
@@ -1944,6 +1973,370 @@ class TestTurn:
                     pass
             if second is not None:
                 await second.close()
+            await first.close()
+            await transport.close()
+
+    async def test_transport_level_hard_cap_cannot_be_raised_by_a_provider(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30, global_processes=1)
+        first_provider = _provider(_write_cli(tmp_path), processes=4)
+        second_provider = _provider(_write_cli(tmp_path), processes=4)
+        second_provider.config_name = "claude-other"
+
+        first = await transport.send_streaming(first_provider, "", _turn())
+        second_task = asyncio.create_task(
+            transport.send_streaming(second_provider, "", _turn())
+        )
+        second = None
+        try:
+            await asyncio.sleep(0.3)
+            assert not second_task.done()
+            await first.close()
+            second = await asyncio.wait_for(second_task, timeout=5)
+            assert second is not None
+        finally:
+            if not second_task.done():
+                second_task.cancel()
+                try:
+                    await second_task
+                except asyncio.CancelledError:
+                    pass
+            if second is not None:
+                await second.close()
+            await first.close()
+            await transport.close()
+
+    async def test_transport_level_pending_ceiling_applies(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(
+            timeout=30, global_processes=1, global_max_pending=1
+        )
+        provider = _provider(_write_cli(tmp_path), max_pending=10)
+
+        first = await transport.send_streaming(provider, "", _turn())
+        queued = asyncio.create_task(transport.send_streaming(provider, "", _turn()))
+        try:
+            await asyncio.sleep(0.2)
+            with pytest.raises(LaneSaturatedError) as caught:
+                await transport.send_streaming(provider, "", _turn())
+            assert caught.value.scope == "global"
+            assert caught.value.pending == 1
+        finally:
+            queued.cancel()
+            try:
+                await queued
+            except asyncio.CancelledError:
+                pass
+            await first.close()
+            await transport.close()
+
+    async def test_non_streaming_response_carries_stage_timings(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+        response = await transport.send(_provider(_write_cli(tmp_path)), "", _turn())
+        assert response.status_code == 200
+        timing = response.meta["claude_cli_timing"]
+        assert timing["queue_ms"] >= 0
+        assert timing["spawn_ms"] >= 0
+        assert timing["replay_ms"] >= 0
+        assert timing["first_event_ms"] >= 0
+        assert timing["total_ms"] >= 0
+        await transport.close()
+
+    async def test_cancelling_close_waits_for_the_child_before_releasing(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "hang")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+        provider = _provider(_write_cli(tmp_path))
+        stream = await transport.send_streaming(provider, "", _turn())
+        process = stream._cli.process
+
+        closer = asyncio.create_task(stream.close())
+        await asyncio.sleep(0.05)
+        closer.cancel()
+        try:
+            await closer
+        except asyncio.CancelledError:
+            pass
+        # The child must be gone before the slot is free again.
+        assert process.returncode is not None
+        snapshot = transport.capacity_snapshot()
+        assert snapshot["providers"]["claude"]["active"] == 0
+        assert snapshot["counters"]["released"] == 1
+        await transport.close()
+
+    async def test_a_full_lane_refuses_instead_of_queueing_past_the_bound(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+        provider = _provider(_write_cli(tmp_path), max_pending=0)
+
+        first = await transport.send_streaming(provider, "", _turn())
+        try:
+            with pytest.raises(LaneSaturatedError) as caught:
+                await transport.send_streaming(provider, "", _turn())
+            assert caught.value.reason == "local_capacity"
+            assert caught.value.scope == "provider"
+            assert caught.value.active == 1
+            assert caught.value.limit == 1
+            assert caught.value.retry_after_header() == "1"
+            assert caught.value.as_profile()["reason"] == "local_capacity"
+            assert caught.value.upstream_attempt == "not_started"
+            assert caught.value.as_profile()["upstream_attempt"] == "not_started"
+        finally:
+            await first.close()
+            await transport.close()
+
+    async def test_a_queued_turn_times_out_and_frees_its_place(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+        provider = _provider(_write_cli(tmp_path), max_pending=1, queue_timeout=0.05)
+
+        first = await transport.send_streaming(provider, "", _turn())
+        try:
+            with pytest.raises(LaneSaturatedError) as caught:
+                await transport.send_streaming(provider, "", _turn())
+            assert caught.value.timed_out is True
+            assert caught.value.reason == "local_capacity"
+            assert caught.value.upstream_attempt == "not_started"
+            snapshot = transport.capacity_snapshot()
+            assert snapshot["global"]["pending"] == 0
+            assert snapshot["counters"]["timed_out"] == 1
+        finally:
+            await first.close()
+            await transport.close()
+
+    async def test_a_queued_turn_runs_after_the_slot_is_released(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        log = tmp_path / "cli.jsonl"
+        monkeypatch.setenv("FAKE_CLI_LOG", str(log))
+        transport = ClaudeCliTransport(timeout=30)
+        provider = _provider(_write_cli(tmp_path), max_pending=1)
+
+        first = await transport.send_streaming(provider, "", _turn())
+        second_task = asyncio.create_task(
+            transport.send_streaming(provider, "", _turn())
+        )
+        second = None
+        try:
+            await asyncio.sleep(0.3)
+            snapshot = transport.capacity_snapshot()
+            assert snapshot["providers"]["claude"]["active"] == 1
+            assert snapshot["providers"]["claude"]["pending"] == 1
+            await first.close()
+            second = await asyncio.wait_for(second_task, timeout=5)
+            assert second is not None
+        finally:
+            if not second_task.done():
+                second_task.cancel()
+                try:
+                    await second_task
+                except asyncio.CancelledError:
+                    pass
+            if second is not None:
+                await second.close()
+            await first.close()
+            await transport.close()
+        snapshot = transport.capacity_snapshot()
+        assert snapshot["providers"]["claude"]["active"] == 0
+        assert snapshot["providers"]["claude"]["pending"] == 0
+        assert snapshot["counters"]["admitted"] == 2
+        assert snapshot["counters"]["released"] == 2
+
+    async def test_cancelling_a_queued_turn_does_not_leak_a_slot(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+        provider = _provider(_write_cli(tmp_path), max_pending=1)
+
+        first = await transport.send_streaming(provider, "", _turn())
+        waiter = asyncio.create_task(transport.send_streaming(provider, "", _turn()))
+        try:
+            await asyncio.sleep(0.2)
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+            await first.close()
+            # The cancelled waiter must not have consumed the released slot.
+            again = await asyncio.wait_for(
+                transport.send_streaming(provider, "", _turn()), timeout=5
+            )
+            try:
+                snapshot = transport.capacity_snapshot()
+                assert snapshot["providers"]["claude"]["active"] == 1
+                assert snapshot["providers"]["claude"]["pending"] == 0
+            finally:
+                await again.close()
+        finally:
+            if not waiter.done():
+                waiter.cancel()
+            await first.close()
+            await transport.close()
+        assert transport.capacity_snapshot()["providers"]["claude"]["active"] == 0
+
+    async def test_a_global_cap_spans_providers_and_is_fair(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+        first_provider = _provider(
+            _write_cli(tmp_path), processes=2, global_processes=1
+        )
+        second_provider = _provider(
+            _write_cli(tmp_path), processes=2, global_processes=1
+        )
+        second_provider.config_name = "claude-other"
+
+        first = await transport.send_streaming(first_provider, "", _turn())
+        second_task = asyncio.create_task(
+            transport.send_streaming(second_provider, "", _turn())
+        )
+        second = None
+        try:
+            await asyncio.sleep(0.3)
+            assert not second_task.done(), "the global cap must hold it"
+            await first.close()
+            second = await asyncio.wait_for(second_task, timeout=5)
+            assert second is not None
+            snapshot = transport.capacity_snapshot()
+            assert snapshot["global"] == {
+                "limit": 1,
+                "active": 1,
+                "pending": 0,
+                "pending_oldest_ms": 0.0,
+            }
+        finally:
+            if not second_task.done():
+                second_task.cancel()
+                try:
+                    await second_task
+                except asyncio.CancelledError:
+                    pass
+            if second is not None:
+                await second.close()
+            await first.close()
+            await transport.close()
+
+    async def test_a_queued_turn_for_one_provider_does_not_block_another(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+        first_provider = _provider(_write_cli(tmp_path), max_pending=1)
+        second_provider = _provider(_write_cli(tmp_path), max_pending=1)
+        second_provider.config_name = "claude-other"
+
+        first = await transport.send_streaming(first_provider, "", _turn())
+        queued = asyncio.create_task(
+            transport.send_streaming(first_provider, "", _turn())
+        )
+        other = None
+        try:
+            await asyncio.sleep(0.2)
+            # The other provider has its own slot and must not wait behind
+            # the first provider's queue.
+            other = await asyncio.wait_for(
+                transport.send_streaming(second_provider, "", _turn()), timeout=2
+            )
+            assert other is not None
+        finally:
+            queued.cancel()
+            try:
+                await queued
+            except asyncio.CancelledError:
+                pass
+            if other is not None:
+                await other.close()
+            await first.close()
+            await transport.close()
+
+    async def test_disconnect_before_admission_cancels_the_wait(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+        provider = _provider(_write_cli(tmp_path), max_pending=1)
+        first = await transport.send_streaming(provider, "", _turn())
+        try:
+            with (
+                use_lane_request_context(
+                    LaneRequestContext(is_disconnected=lambda: True)
+                ),
+                pytest.raises(LaneAbandonedError),
+            ):
+                await transport.send_streaming(provider, "", _turn())
+            snapshot = transport.capacity_snapshot()
+            assert snapshot["providers"]["claude"]["pending"] == 0
+            assert snapshot["counters"]["cancelled"] == 1
+            await first.close()
+            again = await asyncio.wait_for(
+                transport.send_streaming(provider, "", _turn()), timeout=5
+            )
+            await again.close()
+        finally:
+            await first.close()
+            await transport.close()
+
+    async def test_the_slot_is_not_released_before_the_child_has_stopped(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "hang")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+        provider = _provider(_write_cli(tmp_path))
+
+        stream = await transport.send_streaming(provider, "", _turn())
+        await stream.close()
+        snapshot = transport.capacity_snapshot()
+        assert snapshot["providers"]["claude"]["active"] == 0
+        assert snapshot["counters"]["released"] == 1
+        await transport.close()
+
+    async def test_closing_twice_releases_the_slot_once(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+        provider = _provider(_write_cli(tmp_path))
+
+        stream = await transport.send_streaming(provider, "", _turn())
+        await stream.close()
+        await stream.close()
+        assert transport.capacity_snapshot()["counters"]["released"] == 1
+        # One release means the next turn gets exactly one slot, not two.
+        first = await transport.send_streaming(provider, "", _turn())
+        second_task = asyncio.create_task(
+            transport.send_streaming(provider, "", _turn())
+        )
+        try:
+            await asyncio.sleep(0.3)
+            assert not second_task.done()
+        finally:
+            second_task.cancel()
+            try:
+                await second_task
+            except asyncio.CancelledError:
+                pass
             await first.close()
             await transport.close()
 
@@ -1961,9 +2354,9 @@ class TestTurn:
             transport.send_streaming(provider, "", _turn()), timeout=10
         )
         try:
-            await asyncio.sleep(0.4)
-            boots = [entry for entry in _log(log) if entry["kind"] == "boot"]
-            assert len(boots) == 2
+            await _wait_for(
+                lambda: len([e for e in _log(log) if e["kind"] == "boot"]) == 2
+            )
         finally:
             await second.close()
             await first.close()
@@ -1981,9 +2374,9 @@ class TestTurn:
         first = await transport.send_streaming(first_provider, "", _turn())
         second = await transport.send_streaming(second_provider, "", _turn())
         try:
-            await asyncio.sleep(0.4)
-            boots = [entry for entry in _log(log) if entry["kind"] == "boot"]
-            assert len(boots) == 2
+            await _wait_for(
+                lambda: len([e for e in _log(log) if e["kind"] == "boot"]) == 2
+            )
         finally:
             await first.close()
             await second.close()
@@ -2120,6 +2513,8 @@ class TestTransportOptions:
 
     def test_no_options_means_the_defaults(self):
         assert parse_options(FakeProvider()) == ClaudeOptions()
+        assert ClaudeOptions().max_pending == 8
+        assert ClaudeOptions().queue_timeout == 10.0
 
     def test_every_option_is_read(self):
         provider = FakeProvider(
@@ -2130,6 +2525,10 @@ class TestTransportOptions:
                 "env_unset": ["ANTHROPIC_API_KEY"],
                 "upstream": "https://gw.example",
                 "processes": 3,
+                "max_pending": 7,
+                "global_max_pending": 9,
+                "global_processes": 2,
+                "queue_timeout": 12.5,
                 "fallbacks": ["claude-sonnet-5-5"],
                 "system_prompt": "default_system",
             }
@@ -2142,6 +2541,10 @@ class TestTransportOptions:
             env_unset=("ANTHROPIC_API_KEY",),
             upstream="https://gw.example",
             processes=3,
+            max_pending=7,
+            global_max_pending=9,
+            global_processes=2,
+            queue_timeout=12.5,
             fallbacks=("claude-sonnet-5-5",),
             system_prompt="default_system",
         )
@@ -2177,6 +2580,19 @@ class TestTransportOptions:
             ("processes", "2", "processes must be an integer >= 1"),
             ("processes", 1.5, "processes must be an integer >= 1"),
             ("processes", True, "processes must be an integer >= 1"),
+            ("max_pending", -1, "max_pending must be an integer >= 0"),
+            ("max_pending", "2", "max_pending must be an integer >= 0"),
+            ("max_pending", True, "max_pending must be an integer >= 0"),
+            ("global_max_pending", -1, "global_max_pending must be an integer >= 0"),
+            ("global_max_pending", "2", "global_max_pending must be an integer >= 0"),
+            ("global_max_pending", True, "global_max_pending must be an integer >= 0"),
+            ("global_processes", -1, "global_processes must be an integer >= 0"),
+            ("global_processes", "2", "global_processes must be an integer >= 0"),
+            ("global_processes", True, "global_processes must be an integer >= 0"),
+            ("queue_timeout", 0, "queue_timeout must be a number > 0"),
+            ("queue_timeout", -1, "queue_timeout must be a number > 0"),
+            ("queue_timeout", "2", "queue_timeout must be a number > 0"),
+            ("queue_timeout", True, "queue_timeout must be a number > 0"),
             ("fallbacks", "claude-sonnet-5-5", "fallbacks must be a list"),
             ("fallbacks", [""], "fallbacks must be a list of non-empty"),
             ("fallbacks", [7], "fallbacks must be a list of non-empty"),
@@ -2191,6 +2607,20 @@ class TestTransportOptions:
 
         with pytest.raises(ClaudeOptionsError, match=message):
             parse_options(provider)
+
+    def test_zero_pending_is_an_immediate_refusal_policy(self):
+        assert (
+            parse_options(
+                FakeProvider(transport_options={"max_pending": 0})
+            ).max_pending
+            == 0
+        )
+        assert (
+            parse_options(
+                FakeProvider(transport_options={"global_max_pending": 0})
+            ).global_max_pending
+            == 0
+        )
 
     async def test_a_bad_option_fails_the_turn_and_frees_the_slot(self):
         transport = ClaudeCliTransport(timeout=5)
@@ -2488,3 +2918,48 @@ class TestProcessTree:
         await _signal_tree(cast(Any, SimpleNamespace(pid=4321)), force=True)
 
         assert calls == [("taskkill", "/PID", "4321", "/T", "/F")]
+
+
+class TestAttemptFactsAndDeadlines:
+    async def test_pre_spawn_deadline_is_provably_not_started(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "hang")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+        provider = _provider(_write_cli(tmp_path))
+        started = time.monotonic() - 1
+
+        with (
+            use_lane_request_context(LaneRequestContext(deadline=started)),
+            pytest.raises(LaneSaturatedError) as caught,
+        ):
+            await transport.send_streaming(provider, "", _turn())
+
+        # This deadline expires before spawn, so the refusal is provably unsent.
+        assert caught.value.upstream_attempt == "not_started"
+
+    async def test_free_slot_after_deadline_is_a_local_timeout(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+        provider = _provider(_write_cli(tmp_path))
+        deadline = time.monotonic() - 1
+
+        with (
+            use_lane_request_context(LaneRequestContext(deadline=deadline)),
+            pytest.raises(LaneSaturatedError) as caught,
+        ):
+            await transport.send_streaming(provider, "", _turn())
+
+        assert caught.value.timed_out is True
+        assert caught.value.upstream_attempt == "not_started"
+        snapshot = transport.capacity_snapshot()
+        assert snapshot["providers"]["claude"]["active"] == 0
+        assert snapshot["providers"]["claude"]["pending"] == 0
+
+    def test_saturation_rejects_invalid_attempt_fact(self):
+        with pytest.raises(ValueError, match="invalid upstream_attempt"):
+            LaneSaturatedError("full", upstream_attempt="perhaps")

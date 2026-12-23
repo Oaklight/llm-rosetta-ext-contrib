@@ -58,14 +58,16 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol, cast
 
 from llm_rosetta.contracts.transport import (
+    LaneSaturatedError,
     TransportProvider,
     UpstreamConnectionError,
     UpstreamResponse,
     UpstreamStream,
     UpstreamTimeoutError,
     UpstreamTransport,
+    current_lane_request_context,
 )
-
+from .admission import TimingStats, _Admission, _Permit
 from .relay import Relay, RelayError
 
 
@@ -94,6 +96,20 @@ class ClaudeOptions:
         processes: How many CLI processes the provider may run at once.  A
             turn holds one process for its whole life (~250 MB); requests
             beyond the cap wait instead of failing.
+        max_pending: How many turns may wait for a process slot on this
+            provider.  ``0`` refuses immediately when every slot is busy.
+            The default is deliberately small: a long queue is the latency
+            regression this bound exists to prevent.  A deployment with a
+            measured need may raise it.
+        global_max_pending: Hard ceiling on waiting turns across every
+            provider this transport serves; ``0`` leaves only the
+            per-provider bounds.  The default is a hard ceiling too, so a
+            transport with several providers cannot multiply its queue.
+        global_processes: Hard cap on CLI processes across every provider
+            this transport serves.  The strictest positive value configured
+            on any provider wins; ``0`` leaves only the per-provider cap.
+        queue_timeout: Seconds a turn may wait for a slot.  The wait is always
+            clipped to the request's own remaining budget.
         fallbacks: Model ids the API may answer from when the requested model
             refuses (Anthropic's server-side fallback).  Empty leaves the
             request as the CLI built it.
@@ -110,6 +126,10 @@ class ClaudeOptions:
     env_unset: tuple[str, ...] = ()
     upstream: str | None = None
     processes: int = 1
+    max_pending: int = 8
+    global_max_pending: int = 64
+    global_processes: int = 0
+    queue_timeout: float = 10.0
     fallbacks: tuple[str, ...] = ()
     system_prompt: str = "system_reminder"
 
@@ -144,6 +164,10 @@ def parse_options(provider_info: TransportProvider) -> ClaudeOptions:
         "env_unset",
         "upstream",
         "processes",
+        "max_pending",
+        "global_max_pending",
+        "global_processes",
+        "queue_timeout",
         "fallbacks",
         "system_prompt",
     }
@@ -210,6 +234,50 @@ def parse_options(provider_info: TransportProvider) -> ClaudeOptions:
             f"Provider '{name}': processes must be an integer >= 1, got {processes!r}"
         )
 
+    max_pending = raw.get("max_pending", 8)
+    if (
+        not isinstance(max_pending, int)
+        or isinstance(max_pending, bool)
+        or max_pending < 0
+    ):
+        raise ClaudeOptionsError(
+            f"Provider '{name}': max_pending must be an integer >= 0, "
+            f"got {max_pending!r}"
+        )
+
+    global_max_pending = raw.get("global_max_pending", 64)
+    if (
+        not isinstance(global_max_pending, int)
+        or isinstance(global_max_pending, bool)
+        or global_max_pending < 0
+    ):
+        raise ClaudeOptionsError(
+            f"Provider '{name}': global_max_pending must be an integer >= 0, "
+            f"got {global_max_pending!r}"
+        )
+
+    global_processes = raw.get("global_processes", 0)
+    if (
+        not isinstance(global_processes, int)
+        or isinstance(global_processes, bool)
+        or global_processes < 0
+    ):
+        raise ClaudeOptionsError(
+            f"Provider '{name}': global_processes must be an integer >= 0, "
+            f"got {global_processes!r}"
+        )
+
+    queue_timeout = raw.get("queue_timeout", 10.0)
+    if (
+        not isinstance(queue_timeout, (int, float))
+        or isinstance(queue_timeout, bool)
+        or queue_timeout <= 0
+    ):
+        raise ClaudeOptionsError(
+            f"Provider '{name}': queue_timeout must be a number > 0, "
+            f"got {queue_timeout!r}"
+        )
+
     fallbacks = raw.get("fallbacks")
     if fallbacks is not None and (
         not isinstance(fallbacks, (list, tuple))
@@ -234,9 +302,37 @@ def parse_options(provider_info: TransportProvider) -> ClaudeOptions:
         env_unset=tuple(unset or ()),
         upstream=upstream,
         processes=processes,
+        max_pending=max_pending,
+        global_max_pending=global_max_pending,
+        global_processes=global_processes,
+        queue_timeout=float(queue_timeout),
         fallbacks=tuple(fallbacks or ()),
         system_prompt=system_prompt,
     )
+
+
+def _env_int(name: str, default: int) -> int:
+    """A non-negative integer from the environment, or *default*."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value >= 0 else default
+
+
+def _env_float(name: str, default: float | None) -> float | None:
+    """A positive number from the environment, or *default*."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
 
 
 #: The command a shim that declares none gets.
@@ -831,9 +927,12 @@ def _signed_thinking(message: dict[str, Any]) -> list[dict[str, Any]]:
     for block in content:
         if not isinstance(block, dict):
             continue
-        if block.get("type") == "thinking" and block.get("signature"):
-            kept.append(block)
-        elif block.get("type") == "redacted_thinking" and block.get("data"):
+        if (
+            block.get("type") == "thinking"
+            and block.get("signature")
+            or block.get("type") == "redacted_thinking"
+            and block.get("data")
+        ):
             kept.append(block)
     return kept
 
@@ -1133,7 +1232,7 @@ class _CliProcess:
         process: asyncio.subprocess.Process,
         workdir: str,
         relay: Relay | None = None,
-        gate: asyncio.Semaphore | None = None,
+        permit: _Permit | None = None,
     ) -> None:
         self.process = process
         self.workdir = workdir
@@ -1142,16 +1241,17 @@ class _CliProcess:
         # has fully stopped.  A caller that abandons the stream without
         # closing it keeps the slot, which is the same contract the HTTP
         # transports have for a response body.
-        self._gate = gate
+        self._permit = permit
         self._released = False
+        self._stop_task: Any = None
         self.stderr: deque[str] = deque(maxlen=40)
         self._stderr_task = asyncio.ensure_future(self._drain_stderr())
 
     def _release(self) -> None:
         """Return this turn's process slot, once."""
-        if self._gate is not None and not self._released:
+        if self._permit is not None and not self._released:
             self._released = True
-            self._gate.release()
+            self._permit.release()
 
     async def _drain_stderr(self) -> None:
         """Keep stderr flowing so a full pipe cannot stall the child."""
@@ -1177,25 +1277,43 @@ class _CliProcess:
         return "\n".join(self.stderr)
 
     async def stop(self) -> None:
-        """Terminate the whole process tree and remove the working directory."""
-        process = self.process
+        """Terminate the whole process tree and remove the working directory.
+
+        The process slot is returned only after the child has stopped.  A
+        caller cancelled during cleanup waits for the cleanup to finish before
+        its cancellation propagates, so a live child never holds a permit the
+        next turn has already been granted.
+        """
+        task = self._stop_task
+        if task is None:
+            task = asyncio.ensure_future(self._stop_impl())
+            self._stop_task = task
         try:
-            if process.returncode is None:
-                await _signal_tree(process, force=False)
-                try:
-                    await asyncio.wait_for(process.wait(), 5)
-                except (TimeoutError, asyncio.TimeoutError):
-                    await _signal_tree(process, force=True)
-                    with contextlib.suppress(Exception):
-                        await process.wait()
-            self._stderr_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self._stderr_task
-            if self.relay is not None:
-                await self.relay.close()
-            shutil.rmtree(self.workdir, ignore_errors=True)
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            with contextlib.suppress(BaseException):
+                await task
+            raise
         finally:
             self._release()
+
+    async def _stop_impl(self) -> None:
+        """Stop the child, its stderr drain, the relay and the workdir."""
+        process = self.process
+        if process.returncode is None:
+            await _signal_tree(process, force=False)
+            try:
+                await asyncio.wait_for(process.wait(), 5)
+            except (TimeoutError, asyncio.TimeoutError):
+                await _signal_tree(process, force=True)
+                with contextlib.suppress(Exception):
+                    await process.wait()
+        self._stderr_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await self._stderr_task
+        if self.relay is not None:
+            await self.relay.close()
+        shutil.rmtree(self.workdir, ignore_errors=True)
 
 
 class _RejectedStream(UpstreamStream):
@@ -1267,12 +1385,28 @@ class _CliStream(UpstreamStream):
         timeout: float,
         frames: list[dict[str, Any]],
         provider_info: CliProvider | None = None,
+        *,
+        queue_ms: float = 0.0,
+        spawn_ms: float = 0.0,
+        turn_started: float | None = None,
     ) -> None:
         self._cli = cli
         self._model = model
         self._timeout = timeout
         self._frames = list(frames)
         self._provider_info = provider_info
+        self._stage_stats = None
+        #: Stage timings: admission wait, process start, replay, first
+        #: upstream event, and the whole turn.  Read by ``lane_profile``.
+        self._timings: dict[str, float] = {
+            "queue_ms": round(queue_ms, 2),
+            "spawn_ms": round(spawn_ms, 2),
+        }
+        self._turn_started = (
+            turn_started if turn_started is not None else time.monotonic()
+        )
+        self._replay_started = time.monotonic()
+        self._first_event_at: float | None = None
         self._next_frame = 0
         self._turn_sent = False
         self._queue: deque[dict[str, Any]] = deque()
@@ -1318,7 +1452,19 @@ class _CliStream(UpstreamStream):
         return self._error or self._cli.stderr_tail()
 
     async def close(self) -> None:
-        """Stop the turn's process."""
+        """Stop the turn's process and record the turn's stage timings."""
+        if self._stage_stats is not None:
+            self._stage_stats.record(
+                {
+                    "queue_ms": self._timings.get("queue_ms"),
+                    "spawn_ms": self._timings.get("spawn_ms"),
+                    "replay_ms": self._timings.get("replay_ms"),
+                    "first_event_ms": self._timings.get("first_event_ms"),
+                    "total_ms": (
+                        round((time.monotonic() - self._turn_started) * 1000, 2)
+                    ),
+                }
+            )
         await self._cli.stop()
 
     async def aclose(self) -> None:
@@ -1410,9 +1556,20 @@ class _CliStream(UpstreamStream):
 
         The proxy writes the returned mapping into the row's ``profile`` JSON
         beside the stream metrics.  It is best-effort: a turn that produced no
-        result event still reports the relay's readings.
+        result event still reports the relay's readings.  The stage timings
+        are bounded in-memory samples, not a per-event write.
         """
-        return _lane_facts(self._result, self.readings)
+        if self._first_event_at is None:
+            self._timings["replay_ms"] = round(
+                (time.monotonic() - self._replay_started) * 1000, 2
+            )
+        self._timings["total_ms"] = round(
+            (time.monotonic() - self._turn_started) * 1000, 2
+        )
+        return {
+            **_lane_facts(self._result, self.readings),
+            "claude_cli_timing": dict(self._timings),
+        }
 
     def refusal(self) -> UpstreamResponse | None:
         """The turn as an error response, when the upstream refused it.
@@ -1575,6 +1732,18 @@ class _CliStream(UpstreamStream):
     def _handle(self, event: dict[str, Any]) -> None:
         """Dispatch one CLI event into the outgoing queue."""
         kind = event.get("type")
+        if self._first_event_at is None and kind in (
+            _STREAM_EVENT,
+            "assistant",
+            "result",
+        ):
+            self._first_event_at = time.monotonic()
+            self._timings["first_event_ms"] = round(
+                (self._first_event_at - self._turn_started) * 1000, 2
+            )
+            self._timings["replay_ms"] = round(
+                (self._first_event_at - self._replay_started) * 1000, 2
+            )
         if kind == _STREAM_EVENT:
             payload = event.get("event")
             if isinstance(payload, dict):
@@ -1996,29 +2165,60 @@ class ClaudeCliTransport(UpstreamTransport):
     state behind for the next one.
     """
 
-    def __init__(self, *, timeout: float = DEFAULT_TIMEOUT) -> None:
+    def __init__(
+        self,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,
+        global_processes: int = 0,
+        global_max_pending: int = 0,
+        queue_timeout: float | None = None,
+    ) -> None:
         self._timeout = float(timeout)
-        # One gate per configured provider, created on first use inside the
-        # running loop.  The app builds a single transport for every lane, so
-        # the gate is what keeps two providers from sharing a cap.
-        self._gates: dict[str, tuple[int, asyncio.Semaphore]] = {}
+        # One admission controller for every lane this transport serves.  It
+        # owns the per-provider caps, the hard global cap, the bounded wait
+        # and the counters; the old per-provider semaphore had only the cap.
+        self._admission = _Admission()
+        self._timings = TimingStats()
+        # A transport-level hard ceiling, for a deployment that must not let
+        # a provider entry's reload remove it.  A provider's own
+        # ``global_processes`` / ``global_max_pending`` may lower this, never
+        # raise it.  Environment variables make it configurable without a
+        # provider edit; the constructor wins for an embedder or test.
+        self._hard_global_processes = max(
+            0, int(global_processes or _env_int("CLAUDE_CLI_GLOBAL_PROCESSES", 0))
+        )
+        self._hard_global_pending = max(
+            0,
+            int(global_max_pending or _env_int("CLAUDE_CLI_GLOBAL_MAX_PENDING", 0)),
+        )
+        self._default_queue_timeout = (
+            float(queue_timeout)
+            if queue_timeout is not None
+            else _env_float("CLAUDE_CLI_QUEUE_TIMEOUT", None)
+        )
 
-    def _gate(
-        self, provider_info: CliProvider, options: ClaudeOptions
-    ) -> asyncio.Semaphore:
-        """The process-slot semaphore for *provider_info*.
+    def capacity_snapshot(self) -> dict[str, Any]:
+        """In-memory capacity for the host's metrics (LaneCapacityReporter).
 
-        A config reload may change ``processes`` while turns are running.
-        A new limit replaces the gate; turns already holding the old one
-        finish under it, and new turns queue on the new one.
+        Counters, limits, active/pending counts, oldest pending age and the
+        stage latency distributions.  No request body or credential is read.
         """
-        limit = options.processes
-        name = provider_info.config_name
-        held = self._gates.get(name)
-        if held is None or held[0] != limit:
-            held = (limit, asyncio.Semaphore(limit))
-            self._gates[name] = held
-        return held[1]
+        snapshot = self._admission.snapshot()
+        snapshot["stages"] = self._timings.snapshot()
+        return snapshot
+
+    def _request_context(self) -> tuple[float | None, Any, Any]:
+        """The host's deadline and disconnect predicate, when it bound one.
+
+        The proxy awaits ``send_streaming`` in a child task, and a context
+        variable set in the parent is visible there only if it was bound
+        before the task was created.  The proxy binds it per request; a host
+        that cannot (or a transport used directly) leaves it ``None``.
+        """
+        context = current_lane_request_context()
+        if context is None:
+            return None, None, None
+        return context.deadline, context.is_disconnected, context
 
     # -- UpstreamTransport --------------------------------------------------
 
@@ -2061,10 +2261,15 @@ class ClaudeCliTransport(UpstreamTransport):
             refusal = stream.refusal()
             if refusal is None:
                 raise
+            refusal.meta = {**(refusal.meta or {}), **stream.lane_profile()}
             return refusal
         model = str(body.get("model") or "")
         assistant = _with_streamed_thinking(assistant, stream.streamed_content)
-        return _response_body(assistant, result, model, stream.readings)
+        response = _response_body(assistant, result, model, stream.readings)
+        # Non-streaming callers read meta too: the same stage timings the
+        # streaming path puts in lane_profile, for the request-log profile.
+        response.meta = {**(response.meta or {}), **stream.lane_profile()}
+        return response
 
     async def send_streaming(
         self,
@@ -2300,26 +2505,90 @@ class ClaudeCliTransport(UpstreamTransport):
             options = parse_options(provider_info)
         except ClaudeOptionsError as exc:
             raise UpstreamConnectionError(str(exc)) from exc
-        gate = self._gate(provider_info, options)
-        await gate.acquire()
+        deadline, is_disconnected, _context = self._request_context()
+        global_limit = options.global_processes
+        if self._hard_global_processes > 0:
+            global_limit = (
+                self._hard_global_processes
+                if global_limit <= 0
+                else min(global_limit, self._hard_global_processes)
+            )
+        global_pending = options.global_max_pending
+        if self._hard_global_pending > 0:
+            global_pending = (
+                self._hard_global_pending
+                if global_pending <= 0
+                else min(global_pending, self._hard_global_pending)
+            )
+        queue_timeout = (
+            self._default_queue_timeout
+            if self._default_queue_timeout is not None
+            else options.queue_timeout
+        )
+        permit = await self._admission.acquire(
+            provider_info.config_name,
+            limit=options.processes,
+            global_limit=global_limit,
+            max_pending=options.max_pending,
+            global_max_pending=global_pending,
+            timeout=queue_timeout,
+            deadline=deadline,
+            is_disconnected=is_disconnected,
+        )
         try:
             return await self._start_turn(
-                provider_info, options, body, gate, models=models
+                provider_info,
+                options,
+                body,
+                permit,
+                models=models,
+                deadline=deadline,
             )
         except BaseException:
-            gate.release()
+            permit.release()
             raise
+
+    @staticmethod
+    async def _reap_spawn(spawn_task: asyncio.Future[Any]) -> None:
+        """Kill a child whose spawn raced a timeout or cancellation.
+
+        The task is cancelled first; if it already produced a process, that
+        process is signalled so no child outlives the turn that owned it.
+        """
+        if not spawn_task.done():
+            spawn_task.cancel()
+        process = None
+        with contextlib.suppress(BaseException):
+            process = await spawn_task
+        if process is None:
+            return
+        with contextlib.suppress(Exception):
+            await _signal_tree(process, force=True)
+            await process.wait()
 
     async def _start_turn(
         self,
         provider_info: CliProvider,
         options: ClaudeOptions,
         body: dict[str, Any],
-        gate: asyncio.Semaphore,
+        permit: _Permit,
         *,
         models: bool = False,
+        deadline: float | None = None,
     ) -> _CliStream:
         """Start one CLI process and write the conversation to it."""
+        started = time.monotonic()
+        if deadline is not None and deadline <= started:
+            # The wait consumed the request's whole budget.  Nothing has been
+            # started, so this is a local queue timeout, not a 500.
+            raise LaneSaturatedError(
+                "claude_cli: the queue deadline expired before the turn started",
+                provider=provider_info.config_name,
+                scope="provider",
+                timed_out=True,
+                upstream_attempt="not_started",
+            )
+        spawn_started = time.monotonic()
         system, frames = build_frames(body)
         session_id = conversation_session_id(system, frames)
         workdir = tempfile.mkdtemp(prefix="llm-rosetta-claude-cli-")
@@ -2398,30 +2667,63 @@ class ClaudeCliTransport(UpstreamTransport):
         if os.name == "posix":
             spawn_kwargs["start_new_session"] = True
             spawn_kwargs["limit"] = _STREAM_LIMIT
+        # Spawn is part of admission: a process that cannot be exec'd within
+        # the queue deadline must not consume a slot indefinitely.
+        spawn = asyncio.create_subprocess_exec(
+            *argv,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=workdir,
+            env=env,
+            **spawn_kwargs,
+        )
+        remaining = None if deadline is None else deadline - time.monotonic()
+        spawn_task = asyncio.ensure_future(spawn)
         try:
-            process = await asyncio.create_subprocess_exec(
-                *argv,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=workdir,
-                env=env,
-                **spawn_kwargs,
+            process = (
+                await spawn_task
+                if remaining is None
+                else await asyncio.wait_for(spawn_task, timeout=max(0.0, remaining))
             )
+        except (TimeoutError, asyncio.TimeoutError) as exc:
+            # The child may still have been created after the wait expired.
+            # Do not leave it running without a permit owner.
+            await self._reap_spawn(spawn_task)
+            await relay.close()
+            shutil.rmtree(workdir, ignore_errors=True)
+            raise LaneSaturatedError(
+                "claude_cli: the queue deadline expired while starting the CLI",
+                provider=provider_info.config_name,
+                scope="provider",
+                timed_out=True,
+            ) from exc
         except OSError as exc:
+            await self._reap_spawn(spawn_task)
             await relay.close()
             shutil.rmtree(workdir, ignore_errors=True)
             raise UpstreamConnectionError(
                 f"claude_cli: cannot start {argv[0]!r}: {exc}"
             ) from exc
-        cli = _CliProcess(process, workdir, relay, gate)
-        return _CliStream(
+        except BaseException:
+            await self._reap_spawn(spawn_task)
+            await relay.close()
+            shutil.rmtree(workdir, ignore_errors=True)
+            raise
+        spawn_ms = (time.monotonic() - spawn_started) * 1000
+        cli = _CliProcess(process, workdir, relay, permit)
+        stream = _CliStream(
             cli,
             str(body.get("model") or ""),
             self._timeout,
             frames,
             provider_info,
+            queue_ms=permit.queue_wait_ms,
+            spawn_ms=spawn_ms,
+            turn_started=started,
         )
+        stream._stage_stats = self._timings
+        return stream
 
     async def _drain_turn(self, stream: _CliStream) -> None:
         """Consume a turn's events without closing it.
