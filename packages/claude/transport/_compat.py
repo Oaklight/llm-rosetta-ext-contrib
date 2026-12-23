@@ -17,8 +17,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
-from llm_rosetta.contracts.transport import UpstreamConnectionError
-
 try:  # pragma: no cover - which branch runs depends on the installed core
     from llm_rosetta.contracts.transport import (
         LaneRequestContext,
@@ -28,7 +26,7 @@ try:  # pragma: no cover - which branch runs depends on the installed core
     )
 except ImportError:
 
-    class LaneSaturatedError(UpstreamConnectionError):
+    class LaneSaturatedError(Exception):
         """The local lane cannot admit this request right now."""
 
         def __init__(
