@@ -1289,15 +1289,20 @@ class _CliProcess:
             task = asyncio.ensure_future(self._stop_impl())
             self._stop_task = task
         cancelled = False
-        while True:
-            try:
-                await asyncio.shield(task)
-                break
-            except asyncio.CancelledError:
-                cancelled = True
-                if task.done():
+        try:
+            while True:
+                try:
+                    await asyncio.shield(task)
                     break
-        self._release()
+                except asyncio.CancelledError:
+                    cancelled = True
+                    if task.done():
+                        break
+        finally:
+            # Cleanup failure must not strand the process slot.  The stop task
+            # remains cached for inspection/retry, but ownership is returned
+            # exactly once even when relay/workdir cleanup raises.
+            self._release()
         if cancelled:
             raise asyncio.CancelledError
 

@@ -250,7 +250,12 @@ class _Admission:
         self._pending_total += 1
         self._drain()
         if waiter.granted:
-            if self._disconnected(is_disconnected):
+            try:
+                disconnected = self._disconnected(is_disconnected)
+            except BaseException:
+                self._abandon(waiter)
+                raise
+            if disconnected:
                 self._abandon(waiter)
                 raise self._abandonment_error("client disconnected after admission")
             return self._granted(waiter, started)
@@ -287,7 +292,12 @@ class _Admission:
             wait_task.cancel()
             raise
         if waiter.granted:
-            if self._disconnected(is_disconnected):
+            try:
+                disconnected = self._disconnected(is_disconnected)
+            except BaseException:
+                self._abandon(waiter)
+                raise
+            if disconnected:
                 self._abandon(waiter)
                 raise self._abandonment_error("client disconnected after admission")
             return self._granted(waiter, started)

@@ -3057,6 +3057,71 @@ class TestAdmissionResidualRaces:
         first.release()
 
 
+class TestExceptionSafeCleanup:
+    async def test_post_grant_predicate_error_returns_permit(self):
+        from llm_rosetta_ext.claude.transport.admission import _Admission
+
+        admission = _Admission()
+        first = await admission.acquire(
+            "claude",
+            limit=1,
+            global_limit=0,
+            max_pending=1,
+            global_max_pending=1,
+            timeout=1,
+            deadline=None,
+        )
+        calls = 0
+
+        def predicate() -> bool:
+            nonlocal calls
+            calls += 1
+            if calls >= 3:
+                raise RuntimeError("post-grant predicate failed")
+            return False
+
+        waiting = asyncio.create_task(
+            admission.acquire(
+                "claude",
+                limit=1,
+                global_limit=0,
+                max_pending=1,
+                global_max_pending=1,
+                timeout=1,
+                deadline=None,
+                is_disconnected=predicate,
+            )
+        )
+        await asyncio.sleep(0)
+        first.release()
+        with pytest.raises(RuntimeError, match="post-grant predicate failed"):
+            await waiting
+        snapshot = admission.snapshot()
+        assert snapshot["providers"]["claude"]["active"] == 0
+        assert snapshot["providers"]["claude"]["pending"] == 0
+        assert snapshot["counters"]["admitted"] == snapshot["counters"]["released"]
+
+    async def test_stop_releases_permit_when_cleanup_raises(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+        provider = _provider(_write_cli(tmp_path))
+        stream = await transport.send_streaming(provider, "", _turn())
+
+        async def broken_close() -> None:
+            raise RuntimeError("relay close failed")
+
+        monkeypatch.setattr(stream._cli.relay, "close", broken_close)
+        with pytest.raises(RuntimeError, match="relay close failed"):
+            await stream.close()
+        snapshot = transport.capacity_snapshot()
+        assert snapshot["providers"]["claude"]["active"] == 0
+        assert snapshot["counters"]["released"] == 1
+        await transport.close()
+
+
 class TestLegacyHostAbandonment:
     async def test_old_contract_keeps_cancellation_behavior(self, monkeypatch):
         """Without native abandonment, disconnect retains CancelledError."""
