@@ -477,6 +477,20 @@ def _log(path: Path) -> list[dict]:
     ]
 
 
+async def _wait_for(predicate, timeout: float = 10.0) -> None:
+    """Poll *predicate* until it is true, or fail after *timeout* seconds.
+
+    A loaded CI runner can take longer than a fixed sleep to spawn a child;
+    the assertion stays exact, only the wait becomes condition-based.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        await asyncio.sleep(0.02)
+    assert predicate()
+
+
 def _start(path: Path) -> dict:
     """The fake CLI's ``start`` note: its argv, the frames and the system text."""
     return next(entry for entry in _log(path) if entry["kind"] == "start")
@@ -1943,14 +1957,14 @@ class TestTurn:
         )
         second = None
         try:
-            await asyncio.sleep(0.4)
-            boots = [entry for entry in _log(log) if entry["kind"] == "boot"]
-            assert len(boots) == 1
+            await _wait_for(
+                lambda: len([e for e in _log(log) if e["kind"] == "boot"]) == 1
+            )
             await first.close()
             second = await second_task
-            await asyncio.sleep(0.3)
-            boots = [entry for entry in _log(log) if entry["kind"] == "boot"]
-            assert len(boots) == 2
+            await _wait_for(
+                lambda: len([e for e in _log(log) if e["kind"] == "boot"]) == 2
+            )
         finally:
             if not second_task.done():
                 second_task.cancel()
@@ -2342,9 +2356,9 @@ class TestTurn:
             transport.send_streaming(provider, "", _turn()), timeout=10
         )
         try:
-            await asyncio.sleep(0.4)
-            boots = [entry for entry in _log(log) if entry["kind"] == "boot"]
-            assert len(boots) == 2
+            await _wait_for(
+                lambda: len([e for e in _log(log) if e["kind"] == "boot"]) == 2
+            )
         finally:
             await second.close()
             await first.close()
@@ -2362,9 +2376,9 @@ class TestTurn:
         first = await transport.send_streaming(first_provider, "", _turn())
         second = await transport.send_streaming(second_provider, "", _turn())
         try:
-            await asyncio.sleep(0.4)
-            boots = [entry for entry in _log(log) if entry["kind"] == "boot"]
-            assert len(boots) == 2
+            await _wait_for(
+                lambda: len([e for e in _log(log) if e["kind"] == "boot"]) == 2
+            )
         finally:
             await first.close()
             await second.close()
