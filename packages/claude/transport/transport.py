@@ -1289,6 +1289,7 @@ class _CliProcess:
             task = asyncio.ensure_future(self._stop_impl())
             self._stop_task = task
         cancelled = False
+        cleanup_error: BaseException | None = None
         try:
             while True:
                 try:
@@ -1298,6 +1299,11 @@ class _CliProcess:
                     cancelled = True
                     if task.done():
                         break
+                except BaseException as exc:
+                    # Preserve a cleanup failure unless the caller was already
+                    # cancelled; cancellation retains its gateway semantics.
+                    cleanup_error = exc
+                    break
         finally:
             # Cleanup failure must not strand the process slot.  The stop task
             # remains cached for inspection/retry, but ownership is returned
@@ -1305,6 +1311,8 @@ class _CliProcess:
             self._release()
         if cancelled:
             raise asyncio.CancelledError
+        if cleanup_error is not None:
+            raise cleanup_error
 
     async def _stop_impl(self) -> None:
         """Stop the child, its stderr drain, the relay and the workdir."""

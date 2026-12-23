@@ -3122,6 +3122,54 @@ class TestExceptionSafeCleanup:
         await transport.close()
 
 
+class TestCancellationPrecedence:
+    async def test_cancellation_wins_over_cleanup_failure(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+        provider = _provider(_write_cli(tmp_path))
+        stream = await transport.send_streaming(provider, "", _turn())
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def broken_close() -> None:
+            started.set()
+            await release.wait()
+            raise RuntimeError("relay close failed")
+
+        monkeypatch.setattr(stream._cli.relay, "close", broken_close)
+        closer = asyncio.create_task(stream.close())
+        await started.wait()
+        closer.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await closer
+        snapshot = transport.capacity_snapshot()
+        assert snapshot["providers"]["claude"]["active"] == 0
+        assert snapshot["counters"]["released"] == 1
+        await transport.close()
+
+    async def test_cleanup_failure_propagates_without_cancellation(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+        provider = _provider(_write_cli(tmp_path))
+        stream = await transport.send_streaming(provider, "", _turn())
+
+        async def broken_close() -> None:
+            raise RuntimeError("relay close failed")
+
+        monkeypatch.setattr(stream._cli.relay, "close", broken_close)
+        with pytest.raises(RuntimeError, match="relay close failed"):
+            await stream.close()
+        snapshot = transport.capacity_snapshot()
+        assert snapshot["providers"]["claude"]["active"] == 0
+        assert snapshot["counters"]["released"] == 1
+        await transport.close()
+
+
 class TestLegacyHostAbandonment:
     async def test_old_contract_keeps_cancellation_behavior(self, monkeypatch):
         """Without native abandonment, disconnect retains CancelledError."""
