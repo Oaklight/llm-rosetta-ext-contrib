@@ -16,16 +16,23 @@ from dataclasses import dataclass
 from typing import Any
 
 try:  # pragma: no cover - the branch depends on the installed core
-    from llm_rosetta.contracts.transport import (
-        LaneRequestContext,
-        LaneSaturatedError,
-        current_lane_request_context,
-        use_lane_request_context,
-    )
+    from llm_rosetta.contracts.transport import LaneSaturatedError
+except ImportError:
+    LaneSaturatedError = None
+
+try:  # Context support is independent of the saturation contract's version.
+    from llm_rosetta.contracts.transport import LaneRequestContext
 except ImportError:
     LaneRequestContext = None
-    LaneSaturatedError = None
+
+try:
+    from llm_rosetta.contracts.transport import current_lane_request_context
+except ImportError:
     current_lane_request_context = None
+
+try:
+    from llm_rosetta.contracts.transport import use_lane_request_context
+except ImportError:
     use_lane_request_context = None
 
 try:  # Added independently: an intermediate core may not have abandonment.
