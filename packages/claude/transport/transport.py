@@ -1304,7 +1304,7 @@ class _CliProcess:
             await _signal_tree(process, force=False)
             try:
                 await asyncio.wait_for(process.wait(), 5)
-            except TimeoutError:
+            except (TimeoutError, asyncio.TimeoutError):
                 await _signal_tree(process, force=True)
                 with contextlib.suppress(Exception):
                     await process.wait()
@@ -1713,7 +1713,7 @@ class _CliStream(UpstreamStream):
                 # arrive while the CLI sits in its own backoff, and no stdout
                 # line will announce it.
                 return await asyncio.wait_for(stream.readline(), min(remaining, 1.0))
-            except TimeoutError:
+            except (TimeoutError, asyncio.TimeoutError):
                 continue
 
     def _relay_refusal(self) -> int:
@@ -2371,7 +2371,7 @@ class ClaudeCliTransport(UpstreamTransport):
         }
         try:
             response = await asyncio.wait_for(self.send(provider_info, "", body), limit)
-        except TimeoutError:
+        except (TimeoutError, asyncio.TimeoutError):
             result["error"] = f"the Claude CLI did not answer within {int(limit)}s"
         except Exception as exc:  # noqa: BLE001 - an unreachable lane is a result
             result["error"] = str(exc)
@@ -2464,7 +2464,7 @@ class ClaudeCliTransport(UpstreamTransport):
         try:
             try:
                 entries = await asyncio.wait_for(relay.model_entries(), limit)
-            except TimeoutError as exc:
+            except (TimeoutError, asyncio.TimeoutError) as exc:
                 raise UpstreamConnectionError(
                     f"claude_cli: the model list did not answer within {int(limit)}s"
                 ) from exc
@@ -2685,7 +2685,7 @@ class ClaudeCliTransport(UpstreamTransport):
                 if remaining is None
                 else await asyncio.wait_for(spawn_task, timeout=max(0.0, remaining))
             )
-        except TimeoutError as exc:
+        except (TimeoutError, asyncio.TimeoutError) as exc:
             # The child may still have been created after the wait expired.
             # Do not leave it running without a permit owner.
             await self._reap_spawn(spawn_task)
