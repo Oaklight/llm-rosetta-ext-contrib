@@ -2232,7 +2232,11 @@ class ClaudeCliTransport(UpstreamTransport):
         before the task was created.  The proxy binds it per request; a host
         that cannot (or a transport used directly) leaves it ``None``.
         """
-        context = current_lane_request_context()
+        context = (
+            current_lane_request_context()
+            if current_lane_request_context is not None
+            else None
+        )
         if context is None:
             return None, None, None
         return context.deadline, context.is_disconnected, context
@@ -2697,11 +2701,20 @@ class ClaudeCliTransport(UpstreamTransport):
         remaining = None if deadline is None else deadline - time.monotonic()
         spawn_task = asyncio.ensure_future(spawn)
         try:
-            process = (
-                await spawn_task
-                if remaining is None
-                else await asyncio.wait_for(spawn_task, timeout=max(0.0, remaining))
-            )
+            if remaining is None:
+                process = await spawn_task
+            else:
+                # wait_for returns a result when a cancelled spawn suppresses
+                # cancellation and finishes late.  The request deadline still
+                # wins: reap that child instead of starting an expired turn.
+                done, _pending = await asyncio.wait(
+                    {spawn_task}, timeout=max(0.0, remaining)
+                )
+                if spawn_task not in done:
+                    raise asyncio.TimeoutError
+                process = spawn_task.result()
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise asyncio.TimeoutError
         except (TimeoutError, asyncio.TimeoutError) as exc:
             # The child may still have been created after the wait expired.
             # Do not leave it running without a permit owner.

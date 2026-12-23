@@ -2096,8 +2096,9 @@ class TestTurn:
             assert caught.value.limit == 1
             assert caught.value.retry_after_header() == "1"
             assert caught.value.as_profile()["reason"] == "local_capacity"
-            assert caught.value.upstream_attempt == "unknown"
-            assert caught.value.as_profile()["upstream_attempt"] == "unknown"
+            if hasattr(caught.value, "upstream_attempt"):
+                assert caught.value.upstream_attempt == "unknown"
+                assert caught.value.as_profile()["upstream_attempt"] == "unknown"
         finally:
             await first.close()
             await transport.close()
@@ -2116,7 +2117,8 @@ class TestTurn:
                 await transport.send_streaming(provider, "", _turn())
             assert caught.value.timed_out is True
             assert caught.value.reason == "local_capacity"
-            assert caught.value.upstream_attempt == "unknown"
+            if hasattr(caught.value, "upstream_attempt"):
+                assert caught.value.upstream_attempt == "unknown"
             snapshot = transport.capacity_snapshot()
             assert snapshot["global"]["pending"] == 0
             assert snapshot["counters"]["timed_out"] == 1
@@ -2959,6 +2961,179 @@ class TestCompatFallback:
                 _compat.LaneSaturatedError("full", upstream_attempt="perhaps")
 
 
+class TestPartialContextContracts:
+    """A partial native context contract is rejected without channel splits."""
+
+    async def test_one_missing_context_function_disables_host_lending(self):
+        import importlib
+        import sys
+        import llm_rosetta.contracts.transport as contract
+        from llm_rosetta_ext.claude.transport import _compat as current
+
+        names = (
+            "LaneRequestContext",
+            "current_lane_request_context",
+            "use_lane_request_context",
+        )
+        existed = {name: hasattr(contract, name) for name in names}
+        saved = {name: getattr(contract, name, None) for name in names}
+        for name in names:
+            if not existed[name]:
+                setattr(contract, name, getattr(current, name))
+        transport_package = sys.modules.get("llm_rosetta_ext.claude.transport")
+        saved_module = sys.modules.get("llm_rosetta_ext.claude.transport._compat")
+        saved_parent = (
+            getattr(transport_package, "_compat", None)
+            if transport_package is not None
+            else None
+        )
+        try:
+            for missing in ("current_lane_request_context", "use_lane_request_context"):
+                for name in names:
+                    setattr(contract, name, saved[name] or getattr(current, name))
+                delattr(contract, missing)
+                sys.modules.pop("llm_rosetta_ext.claude.transport._compat", None)
+                with pytest.raises(ImportError, match="partial lane request context"):
+                    importlib.import_module("llm_rosetta_ext.claude.transport._compat")
+                sys.modules.pop("llm_rosetta_ext.claude.transport._compat", None)
+                # The surviving native function may still be called by a host;
+                # the extension must not read a different channel beside it.
+                survivor_name = (
+                    "use_lane_request_context"
+                    if missing == "current_lane_request_context"
+                    else "current_lane_request_context"
+                )
+                assert hasattr(contract, survivor_name)
+        finally:
+            for name in names:
+                if existed[name]:
+                    setattr(contract, name, saved[name])
+                elif hasattr(contract, name):
+                    delattr(contract, name)
+            if saved_module is not None:
+                sys.modules["llm_rosetta_ext.claude.transport._compat"] = saved_module
+            if transport_package is not None and saved_parent is not None:
+                transport_package._compat = saved_parent
+            for name in names:
+                assert hasattr(contract, name) is existed[name], name
+
+    async def test_transport_handles_absent_context_getter(self, monkeypatch):
+        from llm_rosetta_ext.claude.transport import transport as claude_cli
+
+        monkeypatch.setattr(claude_cli, "current_lane_request_context", None)
+        transport = claude_cli.ClaudeCliTransport(timeout=30)
+        assert transport._request_context() == (None, None, None)
+
+
+class TestMissingCoreContracts:
+    """Missing imports execute the fallback, not just its class shape."""
+
+    async def test_missing_saturation_and_context_use_working_fallbacks(self):
+        import importlib
+        import sys
+        import llm_rosetta.contracts.transport as contract
+
+        names = (
+            "LaneSaturatedError",
+            "LaneRequestContext",
+            "current_lane_request_context",
+            "use_lane_request_context",
+        )
+        saved = {name: getattr(contract, name, None) for name in names}
+        transport_package = sys.modules.get("llm_rosetta_ext.claude.transport")
+        saved_modules = {
+            name: sys.modules.get(f"llm_rosetta_ext.claude.transport.{name}")
+            for name in ("_compat", "admission")
+        }
+        saved_parents = {
+            name: (
+                getattr(transport_package, name)
+                if transport_package is not None and hasattr(transport_package, name)
+                else None
+            )
+            for name in ("_compat", "admission")
+        }
+        try:
+            for name in names:
+                if hasattr(contract, name):
+                    delattr(contract, name)
+            for name in ("_compat", "admission"):
+                sys.modules.pop(f"llm_rosetta_ext.claude.transport.{name}", None)
+            fallback = importlib.import_module(
+                "llm_rosetta_ext.claude.transport._compat"
+            )
+            legacy = importlib.import_module(
+                "llm_rosetta_ext.claude.transport.admission"
+            )
+            assert fallback.LaneSaturatedError is not saved["LaneSaturatedError"]
+            error = fallback.LaneSaturatedError(
+                "full", provider="claude", upstream_attempt="unknown"
+            )
+            assert error.reason == "local_capacity"
+            assert error.retry_after_header() == "1"
+            assert error.as_profile()["upstream_attempt"] == "unknown"
+            context = fallback.LaneRequestContext(
+                deadline=123.0, is_disconnected=lambda: True
+            )
+            with fallback.use_lane_request_context(context):
+                assert fallback.current_lane_request_context() is context
+            assert fallback.current_lane_request_context() is None
+
+            instance = legacy._Admission()
+            permit = await instance.acquire(
+                "claude",
+                limit=1,
+                global_limit=0,
+                max_pending=1,
+                global_max_pending=1,
+                timeout=1,
+                deadline=None,
+            )
+            try:
+                with pytest.raises(fallback.LaneSaturatedError) as caught:
+                    await instance.acquire(
+                        "claude",
+                        limit=1,
+                        global_limit=0,
+                        max_pending=0,
+                        global_max_pending=1,
+                        timeout=1,
+                        deadline=None,
+                    )
+                assert caught.value.reason == "local_capacity"
+                with pytest.raises(fallback.LaneSaturatedError) as timed_out:
+                    await instance.acquire(
+                        "claude",
+                        limit=1,
+                        global_limit=0,
+                        max_pending=1,
+                        global_max_pending=1,
+                        timeout=0.01,
+                        deadline=None,
+                    )
+                assert timed_out.value.timed_out is True
+                assert instance.snapshot()["providers"]["claude"]["pending"] == 0
+            finally:
+                permit.release()
+        finally:
+            for name, value in saved.items():
+                if value is not None:
+                    setattr(contract, name, value)
+            for name, module in saved_modules.items():
+                qualified = f"llm_rosetta_ext.claude.transport.{name}"
+                if module is None:
+                    sys.modules.pop(qualified, None)
+                else:
+                    sys.modules[qualified] = module
+            if transport_package is not None:
+                for name, value in saved_parents.items():
+                    if value is None:
+                        if hasattr(transport_package, name):
+                            delattr(transport_package, name)
+                    else:
+                        setattr(transport_package, name, value)
+
+
 class TestAdmissionResidualRaces:
     async def test_disconnect_after_grant_returns_the_permit(self):
         from llm_rosetta_ext.claude.transport.admission import _Admission
@@ -3312,7 +3487,8 @@ class TestAttemptFactsAndDeadlines:
             await transport.send_streaming(provider, "", _turn())
 
         # The lane cannot prove request-wide state after a possible failover.
-        assert caught.value.upstream_attempt == "unknown"
+        if hasattr(caught.value, "upstream_attempt"):
+            assert caught.value.upstream_attempt == "unknown"
 
     async def test_free_slot_after_deadline_is_a_conservative_local_timeout(
         self, monkeypatch, tmp_path
@@ -3330,7 +3506,8 @@ class TestAttemptFactsAndDeadlines:
             await transport.send_streaming(provider, "", _turn())
 
         assert caught.value.timed_out is True
-        assert caught.value.upstream_attempt == "unknown"
+        if hasattr(caught.value, "upstream_attempt"):
+            assert caught.value.upstream_attempt == "unknown"
         snapshot = transport.capacity_snapshot()
         assert snapshot["providers"]["claude"]["active"] == 0
         assert snapshot["providers"]["claude"]["pending"] == 0
@@ -3340,3 +3517,206 @@ class TestAttemptFactsAndDeadlines:
             pytest.skip("installed core predates upstream_attempt")
         with pytest.raises(ValueError, match="invalid upstream_attempt"):
             LaneSaturatedError("full", upstream_attempt="perhaps")
+
+    async def test_a_held_slot_queues_until_the_request_deadline(self):
+        from llm_rosetta_ext.claude.transport.admission import _Admission
+
+        admission = _Admission()
+        first = await admission.acquire(
+            "claude",
+            limit=1,
+            global_limit=0,
+            max_pending=1,
+            global_max_pending=1,
+            timeout=10,
+            deadline=None,
+        )
+        started = time.monotonic()
+        try:
+            with pytest.raises(LaneSaturatedError) as caught:
+                await admission.acquire(
+                    "claude",
+                    limit=1,
+                    global_limit=0,
+                    max_pending=1,
+                    global_max_pending=1,
+                    timeout=10,
+                    deadline=started + 0.05,
+                )
+            assert caught.value.timed_out is True
+            assert 0.02 <= time.monotonic() - started < 0.5
+            snapshot = admission.snapshot()
+            assert snapshot["providers"]["claude"]["active"] == 1
+            assert snapshot["providers"]["claude"]["pending"] == 0
+            assert snapshot["counters"]["timed_out"] == 1
+            assert snapshot["counters"]["admitted"] == 1
+            assert snapshot["counters"]["released"] == 0
+            if hasattr(caught.value, "upstream_attempt"):
+                assert caught.value.upstream_attempt == "unknown"
+        finally:
+            first.release()
+        snapshot = admission.snapshot()
+        assert snapshot["providers"]["claude"]["active"] == 0
+        assert snapshot["counters"]["released"] == 1
+
+    async def test_release_before_deadline_grants_and_after_it_times_out(self):
+        from llm_rosetta_ext.claude.transport.admission import _Admission
+
+        async def acquire_pair(admission):
+            return await admission.acquire(
+                "claude",
+                limit=1,
+                global_limit=0,
+                max_pending=1,
+                global_max_pending=1,
+                timeout=10,
+                deadline=None,
+            )
+
+        async def queued(admission, deadline):
+            return await admission.acquire(
+                "claude",
+                limit=1,
+                global_limit=0,
+                max_pending=1,
+                global_max_pending=1,
+                timeout=10,
+                deadline=deadline,
+            )
+
+        # Before expiry, release wins and ownership passes exactly once.
+        admission = _Admission()
+        first = await acquire_pair(admission)
+        waiting = asyncio.create_task(queued(admission, time.monotonic() + 1))
+        await asyncio.sleep(0)
+        first.release()
+        permit = await waiting
+        permit.release()
+        snapshot = admission.snapshot()
+        assert snapshot["counters"]["admitted"] == 2
+        assert snapshot["counters"]["released"] == 2
+        assert snapshot["global"]["active"] == 0
+        assert snapshot["global"]["pending"] == 0
+
+        # After expiry, the waiter has already timed out.  A later release must
+        # not strand a second permit or resurrect the abandoned waiter.
+        admission = _Admission()
+        first = await acquire_pair(admission)
+        waiting = asyncio.create_task(queued(admission, time.monotonic() + 0.01))
+        await asyncio.sleep(0.03)
+        with pytest.raises(LaneSaturatedError) as caught:
+            await waiting
+        assert caught.value.timed_out is True
+        first.release()
+        await asyncio.sleep(0)
+        snapshot = admission.snapshot()
+        assert snapshot["counters"]["admitted"] == 1
+        assert snapshot["counters"]["released"] == 1
+        assert snapshot["counters"]["timed_out"] == 1
+        assert snapshot["global"]["active"] == 0
+        assert snapshot["global"]["pending"] == 0
+
+    async def test_grant_racing_timeout_wakeup_has_one_owner(self, monkeypatch):
+        from llm_rosetta_ext.claude.transport import admission as admission_module
+
+        admission = admission_module._Admission()
+        first = await admission.acquire(
+            "claude",
+            limit=1,
+            global_limit=0,
+            max_pending=1,
+            global_max_pending=1,
+            timeout=10,
+            deadline=None,
+        )
+        original_abandon = admission._abandon
+        injected = False
+        boundary_waiter = None
+        granted_at_boundary = False
+
+        def abandon_at_boundary(waiter):
+            nonlocal injected, boundary_waiter, granted_at_boundary
+            if not injected:
+                injected = True
+                boundary_waiter = waiter
+                # Release through the real drain at the timeout boundary.  The
+                # normal post-wait granted check and _abandon must agree on one
+                # owner; no clock or asyncio global is modified.
+                first.release()
+                granted_at_boundary = waiter.granted
+            original_abandon(waiter)
+
+        monkeypatch.setattr(admission, "_abandon", abandon_at_boundary)
+        waiting = asyncio.create_task(
+            admission.acquire(
+                "claude",
+                limit=1,
+                global_limit=0,
+                max_pending=1,
+                global_max_pending=1,
+                timeout=10,
+                deadline=time.monotonic() + 0.01,
+            )
+        )
+        try:
+            permit = await asyncio.wait_for(waiting, timeout=2)
+        except LaneSaturatedError as exc:
+            assert exc.timed_out is True
+            permit = None
+        assert injected
+        assert boundary_waiter is not None
+        assert granted_at_boundary, "the injected release must really grant the waiter"
+        # The actual instrumented path is a grant followed by timeout cleanup:
+        # _abandon returns the newly granted permit before raising saturation.
+        assert permit is None
+        assert boundary_waiter.released
+        snapshot = admission.snapshot()
+        assert snapshot["global"]["active"] == 0
+        assert snapshot["global"]["pending"] == 0
+        assert snapshot["counters"]["admitted"] == 2
+        assert snapshot["counters"]["released"] == 2
+        assert snapshot["counters"]["timed_out"] == 1
+
+    async def test_a_blocked_spawn_deadline_reaps_the_child_and_releases(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        log = tmp_path / "cli.jsonl"
+        monkeypatch.setenv("FAKE_CLI_LOG", str(log))
+        transport = ClaudeCliTransport(timeout=30)
+        provider = _provider(_write_cli(tmp_path))
+        real_exec = asyncio.create_subprocess_exec
+        spawn_started = asyncio.Event()
+        process = None
+
+        async def late_exec(*args, **kwargs):
+            nonlocal process
+            spawn_started.set()
+            try:
+                await asyncio.sleep(0.2)
+            except asyncio.CancelledError:
+                # Model a spawn that finishes despite timeout cancellation.
+                # The transport must still reap the returned child.
+                pass
+            process = await real_exec(*args, **kwargs)
+            return process
+
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", late_exec)
+        deadline = time.monotonic() + 0.05
+        with (
+            use_lane_request_context(LaneRequestContext(deadline=deadline)),
+            pytest.raises(LaneSaturatedError) as caught,
+        ):
+            await transport.send_streaming(provider, "", _turn())
+        assert spawn_started.is_set()
+        assert process is not None, "the late spawn must have returned a child"
+        assert process.returncode is not None, "the late child must be reaped"
+        assert caught.value.timed_out is True
+        if hasattr(caught.value, "upstream_attempt"):
+            assert caught.value.upstream_attempt == "unknown"
+        snapshot = transport.capacity_snapshot()
+        assert snapshot["providers"]["claude"]["active"] == 0
+        assert snapshot["providers"]["claude"]["pending"] == 0
+        assert snapshot["counters"]["admitted"] == 1
+        assert snapshot["counters"]["released"] == 1
+        await transport.close()

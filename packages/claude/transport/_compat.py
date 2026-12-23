@@ -16,17 +16,47 @@ from dataclasses import dataclass
 from typing import Any
 
 try:  # pragma: no cover - the branch depends on the installed core
-    from llm_rosetta.contracts.transport import (
-        LaneRequestContext,
-        LaneSaturatedError,
-        current_lane_request_context,
-        use_lane_request_context,
-    )
+    from llm_rosetta.contracts.transport import LaneSaturatedError
 except ImportError:
-    LaneRequestContext = None
     LaneSaturatedError = None
+
+try:  # pragma: no cover - the branch depends on the installed core
+    from llm_rosetta.contracts import transport as _core_transport
+except ImportError:  # pragma: no cover - core itself is required
+    _core_transport = None
+
+# A partial context export is not safely compatible.  The host may bind through
+# a surviving native function while this module reads a different fallback
+# ContextVar.  Keep the complete native triple together or refuse the unsupported
+# host explicitly; silently dropping deadlines would weaken cancellation.
+_CONTEXT_NAMES = (
+    "LaneRequestContext",
+    "current_lane_request_context",
+    "use_lane_request_context",
+)
+_NATIVE_CONTEXT = _core_transport is not None and all(
+    hasattr(_core_transport, name) for name in _CONTEXT_NAMES
+)
+SUPPORTS_LANE_REQUEST_CONTEXT = _NATIVE_CONTEXT
+if _NATIVE_CONTEXT:
+    LaneRequestContext = _core_transport.LaneRequestContext
+    current_lane_request_context = _core_transport.current_lane_request_context
+    use_lane_request_context = _core_transport.use_lane_request_context
+else:
+    LaneRequestContext = None
     current_lane_request_context = None
     use_lane_request_context = None
+
+_PARTIAL_CONTEXT = (
+    _core_transport is not None
+    and not _NATIVE_CONTEXT
+    and any(hasattr(_core_transport, name) for name in _CONTEXT_NAMES)
+)
+if _PARTIAL_CONTEXT:
+    raise ImportError(
+        "llm_rosetta.contracts.transport has a partial lane request context; "
+        "install a core with the complete context contract or one without it"
+    )
 
 try:  # Added independently: an intermediate core may not have abandonment.
     from llm_rosetta.contracts.transport import LaneAbandonedError
@@ -97,7 +127,7 @@ if LaneRequestContext is None:
         is_disconnected: Callable[[], bool] | None = None
 
 
-if current_lane_request_context is None or use_lane_request_context is None:
+if not _NATIVE_CONTEXT:
     _LANE_REQUEST_CONTEXT: ContextVar[LaneRequestContext | None] = ContextVar(
         "llm_rosetta_lane_request_context", default=None
     )
@@ -120,6 +150,7 @@ if current_lane_request_context is None or use_lane_request_context is None:
 
 __all__ = [
     "SUPPORTS_LANE_ABANDONED",
+    "SUPPORTS_LANE_REQUEST_CONTEXT",
     "LaneAbandonedError",
     "LaneRequestContext",
     "LaneSaturatedError",
