@@ -66,6 +66,7 @@ class _Counters:
     rejected: int = 0
     timed_out: int = 0
     cancelled: int = 0
+    abandoned: int = 0
     queue_wait_ms: deque[float] = field(
         default_factory=lambda: deque(maxlen=SAMPLE_LIMIT)
     )
@@ -78,6 +79,7 @@ class _Counters:
             "rejected": self.rejected,
             "timed_out": self.timed_out,
             "cancelled": self.cancelled,
+            "abandoned": self.abandoned,
             "queue_wait_ms": _distribution(self.queue_wait_ms),
         }
 
@@ -199,7 +201,7 @@ class _Admission:
             asyncio.CancelledError: The caller's task was cancelled; nothing is held.
         """
         if is_disconnected is not None and is_disconnected():
-            self.counters.cancelled += 1
+            self.counters.abandoned += 1
             raise LaneAbandonedError("client disconnected before admission")
         self.configure(provider, limit=limit, global_limit=global_limit)
         gate = self._providers[provider]
@@ -258,12 +260,16 @@ class _Admission:
         except _ClientDisconnected:
             self._abandon(waiter)
             wait_task.cancel()
-            self.counters.cancelled += 1
+            self.counters.abandoned += 1
             raise LaneAbandonedError("client disconnected while queued") from None
-        except BaseException:
+        except asyncio.CancelledError:
             self._abandon(waiter)
             wait_task.cancel()
             self.counters.cancelled += 1
+            raise
+        except BaseException:
+            self._abandon(waiter)
+            wait_task.cancel()
             raise
         if waiter.granted:
             return self._granted(waiter, started)
@@ -305,7 +311,6 @@ class _Admission:
             active=active,
             pending=pending,
             timed_out=timed_out,
-            upstream_attempt="not_started",
         )
 
     def _abandon(self, waiter: _Waiter) -> None:

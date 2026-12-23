@@ -2586,7 +2586,6 @@ class ClaudeCliTransport(UpstreamTransport):
                 provider=provider_info.config_name,
                 scope="provider",
                 timed_out=True,
-                upstream_attempt="not_started",
             )
         spawn_started = time.monotonic()
         system, frames = build_frames(body)

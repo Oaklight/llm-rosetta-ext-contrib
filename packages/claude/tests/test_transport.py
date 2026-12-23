@@ -2094,8 +2094,8 @@ class TestTurn:
             assert caught.value.limit == 1
             assert caught.value.retry_after_header() == "1"
             assert caught.value.as_profile()["reason"] == "local_capacity"
-            assert caught.value.upstream_attempt == "not_started"
-            assert caught.value.as_profile()["upstream_attempt"] == "not_started"
+            assert caught.value.upstream_attempt == "unknown"
+            assert caught.value.as_profile()["upstream_attempt"] == "unknown"
         finally:
             await first.close()
             await transport.close()
@@ -2114,7 +2114,7 @@ class TestTurn:
                 await transport.send_streaming(provider, "", _turn())
             assert caught.value.timed_out is True
             assert caught.value.reason == "local_capacity"
-            assert caught.value.upstream_attempt == "not_started"
+            assert caught.value.upstream_attempt == "unknown"
             snapshot = transport.capacity_snapshot()
             assert snapshot["global"]["pending"] == 0
             assert snapshot["counters"]["timed_out"] == 1
@@ -2290,7 +2290,8 @@ class TestTurn:
                 await transport.send_streaming(provider, "", _turn())
             snapshot = transport.capacity_snapshot()
             assert snapshot["providers"]["claude"]["pending"] == 0
-            assert snapshot["counters"]["cancelled"] == 1
+            assert snapshot["counters"]["abandoned"] == 1
+            assert snapshot["counters"]["cancelled"] == 0
             await first.close()
             again = await asyncio.wait_for(
                 transport.send_streaming(provider, "", _turn()), timeout=5
@@ -2936,6 +2937,70 @@ class TestCompatFallback:
             _compat.LaneSaturatedError("full", upstream_attempt="perhaps")
 
 
+class TestReviewContractEdges:
+    def test_missing_abandonment_does_not_replace_native_saturation(self, monkeypatch):
+        """A partial core keeps native saturation and host context imports."""
+        import importlib
+        import sys
+        import llm_rosetta.contracts.transport as contract
+        from llm_rosetta_ext.claude.transport import _compat
+
+        names = (
+            "LaneRequestContext",
+            "LaneSaturatedError",
+            "current_lane_request_context",
+            "use_lane_request_context",
+        )
+        if not all(hasattr(contract, name) for name in names):
+            pytest.skip("installed core lacks the base admission contract")
+        saved = {name: getattr(contract, name) for name in names}
+        abandoned = getattr(contract, "LaneAbandonedError", None)
+        try:
+            if abandoned is not None:
+                delattr(contract, "LaneAbandonedError")
+            sys.modules.pop("llm_rosetta_ext.claude.transport._compat", None)
+            partial = importlib.import_module(
+                "llm_rosetta_ext.claude.transport._compat"
+            )
+            assert partial.LaneSaturatedError is saved["LaneSaturatedError"]
+            assert (
+                partial.current_lane_request_context
+                is saved["current_lane_request_context"]
+            )
+            assert issubclass(partial.LaneAbandonedError, Exception)
+        finally:
+            for name, value in saved.items():
+                setattr(contract, name, value)
+            if abandoned is not None:
+                contract.LaneAbandonedError = abandoned
+            sys.modules["llm_rosetta_ext.claude.transport._compat"] = _compat
+
+    async def test_predicate_error_is_not_counted_as_cancellation(
+        self, monkeypatch, tmp_path
+    ):
+        from llm_rosetta_ext.claude.transport.admission import _Admission
+
+        admission = _Admission()
+
+        def broken() -> bool:
+            raise RuntimeError("predicate failed")
+
+        with pytest.raises(RuntimeError, match="predicate failed"):
+            await admission.acquire(
+                "claude",
+                limit=1,
+                global_limit=0,
+                max_pending=1,
+                global_max_pending=1,
+                timeout=1,
+                deadline=None,
+                is_disconnected=broken,
+            )
+        snapshot = admission.snapshot()
+        assert snapshot["counters"]["cancelled"] == 0
+        assert snapshot["counters"]["abandoned"] == 0
+
+
 class TestAttemptFactsAndDeadlines:
     async def test_pre_spawn_deadline_is_provably_not_started(
         self, monkeypatch, tmp_path
@@ -2952,10 +3017,10 @@ class TestAttemptFactsAndDeadlines:
         ):
             await transport.send_streaming(provider, "", _turn())
 
-        # This deadline expires before spawn, so the refusal is provably unsent.
-        assert caught.value.upstream_attempt == "not_started"
+        # The lane cannot prove request-wide state after a possible failover.
+        assert caught.value.upstream_attempt == "unknown"
 
-    async def test_free_slot_after_deadline_is_a_local_timeout(
+    async def test_free_slot_after_deadline_is_a_conservative_local_timeout(
         self, monkeypatch, tmp_path
     ):
         monkeypatch.setenv("FAKE_CLI_MODE", "stream")
@@ -2971,7 +3036,7 @@ class TestAttemptFactsAndDeadlines:
             await transport.send_streaming(provider, "", _turn())
 
         assert caught.value.timed_out is True
-        assert caught.value.upstream_attempt == "not_started"
+        assert caught.value.upstream_attempt == "unknown"
         snapshot = transport.capacity_snapshot()
         assert snapshot["providers"]["claude"]["active"] == 0
         assert snapshot["providers"]["claude"]["pending"] == 0

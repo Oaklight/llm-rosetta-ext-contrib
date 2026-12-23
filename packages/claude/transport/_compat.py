@@ -17,16 +17,26 @@ from typing import Any
 
 try:  # pragma: no cover - the branch depends on the installed core
     from llm_rosetta.contracts.transport import (
-        LaneAbandonedError,
         LaneRequestContext,
         LaneSaturatedError,
         current_lane_request_context,
         use_lane_request_context,
     )
 except ImportError:
+    LaneRequestContext = None
+    LaneSaturatedError = None
+    current_lane_request_context = None
+    use_lane_request_context = None
+
+try:  # Added independently: an intermediate core may not have abandonment.
+    from llm_rosetta.contracts.transport import LaneAbandonedError
+except ImportError:
 
     class LaneAbandonedError(Exception):
         """The host reported that the client abandoned this lane call."""
+
+
+if LaneSaturatedError is None:
 
     class LaneSaturatedError(Exception):
         """The local lane cannot admit this request right now."""
@@ -75,6 +85,9 @@ except ImportError:
                 "upstream_attempt": self.upstream_attempt,
             }
 
+
+if LaneRequestContext is None:
+
     @dataclass(frozen=True, slots=True)
     class LaneRequestContext:
         """Per-request facts a host lends to a lane for one call."""
@@ -82,6 +95,8 @@ except ImportError:
         deadline: float | None = None
         is_disconnected: Callable[[], bool] | None = None
 
+
+if current_lane_request_context is None or use_lane_request_context is None:
     _LANE_REQUEST_CONTEXT: ContextVar[LaneRequestContext | None] = ContextVar(
         "llm_rosetta_lane_request_context", default=None
     )
