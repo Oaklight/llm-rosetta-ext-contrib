@@ -2949,6 +2949,104 @@ class TestCompatFallback:
             _compat.LaneSaturatedError("full", upstream_attempt="perhaps")
 
 
+class TestAdmissionResidualRaces:
+    async def test_disconnect_after_grant_returns_the_permit(self):
+        from llm_rosetta_ext.claude.transport.admission import _Admission
+
+        admission = _Admission()
+        first = await admission.acquire(
+            "claude",
+            limit=1,
+            global_limit=0,
+            max_pending=1,
+            global_max_pending=1,
+            timeout=1,
+            deadline=None,
+        )
+        disconnected = False
+
+        def predicate() -> bool:
+            return disconnected
+
+        waiting = asyncio.create_task(
+            admission.acquire(
+                "claude",
+                limit=1,
+                global_limit=0,
+                max_pending=1,
+                global_max_pending=1,
+                timeout=1,
+                deadline=None,
+                is_disconnected=predicate,
+            )
+        )
+        await asyncio.sleep(0)
+        disconnected = True
+        first.release()
+        with pytest.raises((asyncio.CancelledError, Exception)) as caught:
+            await waiting
+        assert caught.value.__class__.__name__ in {
+            "CancelledError",
+            "LaneAbandonedError",
+        }
+        snapshot = admission.snapshot()
+        assert snapshot["providers"]["claude"]["active"] == 0
+        assert snapshot["providers"]["claude"]["pending"] == 0
+        assert snapshot["counters"]["admitted"] == snapshot["counters"]["released"]
+
+    async def test_stop_survives_repeated_cancellation(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("FAKE_CLI_MODE", "hang")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+        provider = _provider(_write_cli(tmp_path))
+        stream = await transport.send_streaming(provider, "", _turn())
+        process = stream._cli.process
+        closer = asyncio.create_task(stream.close())
+        await asyncio.sleep(0.01)
+        for _ in range(3):
+            closer.cancel()
+            await asyncio.sleep(0.01)
+        try:
+            await closer
+        except asyncio.CancelledError:
+            pass
+        assert process.returncode is not None
+        snapshot = transport.capacity_snapshot()
+        assert snapshot["providers"]["claude"]["active"] == 0
+        assert snapshot["counters"]["released"] == 1
+        await transport.close()
+
+    async def test_queue_deadline_uses_elapsed_time(self):
+        from llm_rosetta_ext.claude.transport.admission import _Admission
+
+        admission = _Admission()
+        first = await admission.acquire(
+            "claude",
+            limit=1,
+            global_limit=0,
+            max_pending=2,
+            global_max_pending=2,
+            timeout=10,
+            deadline=None,
+        )
+        started = time.monotonic()
+        with pytest.raises(LaneSaturatedError) as caught:
+            await admission.acquire(
+                "claude",
+                limit=1,
+                global_limit=0,
+                max_pending=2,
+                global_max_pending=2,
+                timeout=0.05,
+                deadline=None,
+                is_disconnected=lambda: False,
+            )
+        elapsed = time.monotonic() - started
+        assert caught.value.timed_out is True
+        assert 0.02 <= elapsed < 0.5
+        first.release()
+
+
 class TestLegacyHostAbandonment:
     async def test_old_contract_keeps_cancellation_behavior(self, monkeypatch):
         """Without native abandonment, disconnect retains CancelledError."""

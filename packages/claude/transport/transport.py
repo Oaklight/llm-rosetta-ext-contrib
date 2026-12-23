@@ -1288,14 +1288,18 @@ class _CliProcess:
         if task is None:
             task = asyncio.ensure_future(self._stop_impl())
             self._stop_task = task
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            with contextlib.suppress(BaseException):
-                await task
-            raise
-        finally:
-            self._release()
+        cancelled = False
+        while True:
+            try:
+                await asyncio.shield(task)
+                break
+            except asyncio.CancelledError:
+                cancelled = True
+                if task.done():
+                    break
+        self._release()
+        if cancelled:
+            raise asyncio.CancelledError
 
     async def _stop_impl(self) -> None:
         """Stop the child, its stderr drain, the relay and the workdir."""

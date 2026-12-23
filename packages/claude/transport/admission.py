@@ -167,6 +167,18 @@ class _Admission:
     def _has_global_room(self) -> bool:
         return self._global_limit <= 0 or self._global_active < self._global_limit
 
+    def _abandonment_error(self, message: str) -> BaseException:
+        """The exception appropriate to the installed host contract."""
+        if SUPPORTS_LANE_ABANDONED:
+            self.counters.abandoned += 1
+            return LaneAbandonedError(message)
+        self.counters.cancelled += 1
+        return asyncio.CancelledError(message)
+
+    def _disconnected(self, predicate: Any) -> bool:
+        """Whether the host reports abandonment, preserving predicate errors."""
+        return predicate is not None and predicate()
+
     async def acquire(
         self,
         provider: str,
@@ -202,12 +214,8 @@ class _Admission:
             asyncio.CancelledError: The caller's task was cancelled, or the host
                 reported abandonment on an older contract; nothing is held.
         """
-        if is_disconnected is not None and is_disconnected():
-            if SUPPORTS_LANE_ABANDONED:
-                self.counters.abandoned += 1
-                raise LaneAbandonedError("client disconnected before admission")
-            self.counters.cancelled += 1
-            raise asyncio.CancelledError("client disconnected before admission")
+        if self._disconnected(is_disconnected):
+            raise self._abandonment_error("client disconnected before admission")
         self.configure(provider, limit=limit, global_limit=global_limit)
         gate = self._providers[provider]
         started = time.monotonic()
@@ -242,6 +250,9 @@ class _Admission:
         self._pending_total += 1
         self._drain()
         if waiter.granted:
+            if self._disconnected(is_disconnected):
+                self._abandon(waiter)
+                raise self._abandonment_error("client disconnected after admission")
             return self._granted(waiter, started)
         try:
             # The grant future is awaited as its own task so a caller
@@ -249,27 +260,23 @@ class _Admission:
             # path can cancel the wait itself without leaving the future
             # unresolved.  A grant that races either outcome is returned by
             # ``_abandon`` instead of leaking the slot.
-            remaining = wait_s
+            expires = started + wait_s
             while not waiter.granted:
+                remaining = expires - time.monotonic()
+                if remaining <= 0:
+                    break
                 slice_s = remaining if is_disconnected is None else min(remaining, 0.2)
-                done, _pending = await asyncio.wait(
-                    {wait_task}, timeout=max(0.0, slice_s)
-                )
+                done, _pending = await asyncio.wait({wait_task}, timeout=slice_s)
                 if waiter.granted or wait_task in done:
+                    if self._disconnected(is_disconnected):
+                        raise _ClientDisconnected
                     break
-                if is_disconnected is not None and is_disconnected():
+                if self._disconnected(is_disconnected):
                     raise _ClientDisconnected
-                if slice_s >= remaining:
-                    break
-                remaining -= slice_s
         except _ClientDisconnected:
             self._abandon(waiter)
             wait_task.cancel()
-            if SUPPORTS_LANE_ABANDONED:
-                self.counters.abandoned += 1
-                raise LaneAbandonedError("client disconnected while queued") from None
-            self.counters.cancelled += 1
-            raise asyncio.CancelledError("client disconnected while queued") from None
+            raise self._abandonment_error("client disconnected while queued") from None
         except asyncio.CancelledError:
             self._abandon(waiter)
             wait_task.cancel()
@@ -280,6 +287,9 @@ class _Admission:
             wait_task.cancel()
             raise
         if waiter.granted:
+            if self._disconnected(is_disconnected):
+                self._abandon(waiter)
+                raise self._abandonment_error("client disconnected after admission")
             return self._granted(waiter, started)
         # The wait expired.  A grant that raced the timer is honoured; the
         # caller asked for a slot and got one.
