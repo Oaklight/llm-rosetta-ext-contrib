@@ -29,13 +29,14 @@ from llm_rosetta.contracts.transport import (
     UpstreamConnectionError,
     UpstreamTimeoutError,
 )
-from llm_rosetta_ext.claude.transport import ClaudeCliTransport
-from llm_rosetta_ext.claude.transport import transport as claude_cli
 from llm_rosetta_ext.claude.transport._compat import (
+    LaneAbandonedError,
     LaneRequestContext,
     LaneSaturatedError,
     use_lane_request_context,
 )
+from llm_rosetta_ext.claude.transport import ClaudeCliTransport
+from llm_rosetta_ext.claude.transport import transport as claude_cli
 from llm_rosetta_ext.claude.transport.relay import Relay, RelayError
 from llm_rosetta_ext.claude.transport.transport import (
     ClaudeOptions,
@@ -2019,9 +2020,7 @@ class TestTurn:
         provider = _provider(_write_cli(tmp_path), max_pending=10)
 
         first = await transport.send_streaming(provider, "", _turn())
-        queued = asyncio.create_task(
-            transport.send_streaming(provider, "", _turn())
-        )
+        queued = asyncio.create_task(transport.send_streaming(provider, "", _turn()))
         try:
             await asyncio.sleep(0.2)
             with pytest.raises(LaneSaturatedError) as caught:
@@ -2043,9 +2042,7 @@ class TestTurn:
         monkeypatch.setenv("FAKE_CLI_MODE", "stream")
         monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
         transport = ClaudeCliTransport(timeout=30)
-        response = await transport.send(
-            _provider(_write_cli(tmp_path)), "", _turn()
-        )
+        response = await transport.send(_provider(_write_cli(tmp_path)), "", _turn())
         assert response.status_code == 200
         timing = response.meta["claude_cli_timing"]
         assert timing["queue_ms"] >= 0
@@ -2097,6 +2094,8 @@ class TestTurn:
             assert caught.value.limit == 1
             assert caught.value.retry_after_header() == "1"
             assert caught.value.as_profile()["reason"] == "local_capacity"
+            assert caught.value.upstream_attempt == "not_started"
+            assert caught.value.as_profile()["upstream_attempt"] == "not_started"
         finally:
             await first.close()
             await transport.close()
@@ -2115,6 +2114,7 @@ class TestTurn:
                 await transport.send_streaming(provider, "", _turn())
             assert caught.value.timed_out is True
             assert caught.value.reason == "local_capacity"
+            assert caught.value.upstream_attempt == "not_started"
             snapshot = transport.capacity_snapshot()
             assert snapshot["global"]["pending"] == 0
             assert snapshot["counters"]["timed_out"] == 1
@@ -2285,7 +2285,7 @@ class TestTurn:
                 use_lane_request_context(
                     LaneRequestContext(is_disconnected=lambda: True)
                 ),
-                pytest.raises(asyncio.CancelledError),
+                pytest.raises(LaneAbandonedError),
             ):
                 await transport.send_streaming(provider, "", _turn())
             snapshot = transport.capacity_snapshot()
@@ -2920,3 +2920,62 @@ class TestProcessTree:
         await _signal_tree(cast(Any, SimpleNamespace(pid=4321)), force=True)
 
         assert calls == [("taskkill", "/PID", "4321", "/T", "/F")]
+
+
+class TestCompatFallback:
+    """The released-core fallback has the merged contract's shape."""
+
+    def test_attempt_fact_and_abandonment_are_available(self) -> None:
+        from llm_rosetta_ext.claude.transport import _compat
+
+        error = _compat.LaneSaturatedError("full", upstream_attempt="not_started")
+        assert error.upstream_attempt == "not_started"
+        assert error.as_profile()["upstream_attempt"] == "not_started"
+        assert issubclass(_compat.LaneAbandonedError, Exception)
+        with pytest.raises(ValueError, match="invalid upstream_attempt"):
+            _compat.LaneSaturatedError("full", upstream_attempt="perhaps")
+
+
+class TestAttemptFactsAndDeadlines:
+    async def test_pre_spawn_deadline_is_provably_not_started(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "hang")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+        provider = _provider(_write_cli(tmp_path))
+        started = time.monotonic() - 1
+
+        with (
+            use_lane_request_context(LaneRequestContext(deadline=started)),
+            pytest.raises(LaneSaturatedError) as caught,
+        ):
+            await transport.send_streaming(provider, "", _turn())
+
+        # This deadline expires before spawn, so the refusal is provably unsent.
+        assert caught.value.upstream_attempt == "not_started"
+
+    async def test_free_slot_after_deadline_is_a_local_timeout(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        monkeypatch.setenv("FAKE_CLI_LOG", str(tmp_path / "cli.jsonl"))
+        transport = ClaudeCliTransport(timeout=30)
+        provider = _provider(_write_cli(tmp_path))
+        deadline = time.monotonic() - 1
+
+        with (
+            use_lane_request_context(LaneRequestContext(deadline=deadline)),
+            pytest.raises(LaneSaturatedError) as caught,
+        ):
+            await transport.send_streaming(provider, "", _turn())
+
+        assert caught.value.timed_out is True
+        assert caught.value.upstream_attempt == "not_started"
+        snapshot = transport.capacity_snapshot()
+        assert snapshot["providers"]["claude"]["active"] == 0
+        assert snapshot["providers"]["claude"]["pending"] == 0
+
+    def test_saturation_rejects_invalid_attempt_fact(self):
+        with pytest.raises(ValueError, match="invalid upstream_attempt"):
+            LaneSaturatedError("full", upstream_attempt="perhaps")

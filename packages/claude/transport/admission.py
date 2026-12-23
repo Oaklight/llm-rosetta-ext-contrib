@@ -24,7 +24,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
-from ._compat import LaneSaturatedError
+from ._compat import LaneAbandonedError, LaneSaturatedError
 
 
 class _ClientDisconnected(Exception):
@@ -195,11 +195,12 @@ class _Admission:
 
         Raises:
             LaneSaturatedError: The queue is full or the wait expired.
-            asyncio.CancelledError: The caller went away; nothing is held.
+            LaneAbandonedError: The host reported client abandonment.
+            asyncio.CancelledError: The caller's task was cancelled; nothing is held.
         """
         if is_disconnected is not None and is_disconnected():
             self.counters.cancelled += 1
-            raise asyncio.CancelledError("client disconnected before admission")
+            raise LaneAbandonedError("client disconnected before admission")
         self.configure(provider, limit=limit, global_limit=global_limit)
         gate = self._providers[provider]
         started = time.monotonic()
@@ -258,7 +259,7 @@ class _Admission:
             self._abandon(waiter)
             wait_task.cancel()
             self.counters.cancelled += 1
-            raise asyncio.CancelledError("client disconnected while queued") from None
+            raise LaneAbandonedError("client disconnected while queued") from None
         except BaseException:
             self._abandon(waiter)
             wait_task.cancel()
@@ -304,6 +305,7 @@ class _Admission:
             active=active,
             pending=pending,
             timed_out=timed_out,
+            upstream_attempt="not_started",
         )
 
     def _abandon(self, waiter: _Waiter) -> None:

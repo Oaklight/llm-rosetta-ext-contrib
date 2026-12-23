@@ -1,12 +1,10 @@
-"""The lane-capacity contract, from core when it has it.
+"""Lane admission contracts, using core's versions when available.
 
-An installed extension may run against the core its release pins, which is
-one minor behind the gateway that introduced the capacity contract.  The
-names below are the contract's; when core exports them they are used
-unchanged, so a gateway sees the same class the lane raises.  The local
-fallback keeps the extension importable and testable against an older core.
-It cannot be the class a newer gateway catches, so a gateway new enough to
-map ``local_capacity`` always supplies the real one.
+The extension must remain importable against a released core that predates
+bounded admission.  When core exports the contracts they are used unchanged;
+otherwise these standard-library fallbacks provide the same shape.  A newer
+gateway always supplies the real classes, so its exception handling sees the
+same types as the lane raises.
 """
 
 from __future__ import annotations
@@ -17,14 +15,18 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
-try:  # pragma: no cover - which branch runs depends on the installed core
+try:  # pragma: no cover - the branch depends on the installed core
     from llm_rosetta.contracts.transport import (
+        LaneAbandonedError,
         LaneRequestContext,
         LaneSaturatedError,
         current_lane_request_context,
         use_lane_request_context,
     )
 except ImportError:
+
+    class LaneAbandonedError(Exception):
+        """The host reported that the client abandoned this lane call."""
 
     class LaneSaturatedError(Exception):
         """The local lane cannot admit this request right now."""
@@ -40,8 +42,11 @@ except ImportError:
             active: int = 0,
             pending: int = 0,
             timed_out: bool = False,
+            upstream_attempt: str = "unknown",
         ) -> None:
             super().__init__(message)
+            if upstream_attempt not in ("not_started", "started", "unknown"):
+                raise ValueError(f"invalid upstream_attempt: {upstream_attempt!r}")
             self.reason = "local_capacity"
             self.provider = provider
             self.scope = scope
@@ -50,6 +55,7 @@ except ImportError:
             self.active = active
             self.pending = pending
             self.timed_out = timed_out
+            self.upstream_attempt = upstream_attempt
 
         def retry_after_header(self) -> str:
             """The ``Retry-After`` value this refusal carries."""
@@ -66,6 +72,7 @@ except ImportError:
                 "active": self.active,
                 "pending": self.pending,
                 "timed_out": self.timed_out,
+                "upstream_attempt": self.upstream_attempt,
             }
 
     @dataclass(frozen=True, slots=True)
@@ -96,6 +103,7 @@ except ImportError:
 
 
 __all__ = [
+    "LaneAbandonedError",
     "LaneRequestContext",
     "LaneSaturatedError",
     "current_lane_request_context",
