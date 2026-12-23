@@ -44,6 +44,10 @@ may override any key. The shim documents each option beside its default:
 | `env`, `env_unset` | Environment overrides and removals. The shim removes the gateway process's Anthropic billing variables. |
 | `upstream` | Send the turn through an organization gateway instead of Anthropic's API. |
 | `processes` | Turns that may run at once (default 1; each costs ~250 MB). |
+| `max_pending` | Turns that may wait for a process slot on this provider (default 8; `0` refuses immediately). |
+| `global_max_pending` | Hard ceiling on waiting turns across every provider on this transport (default 64; `0` disables). |
+| `global_processes` | Hard process cap across every provider on this transport; the strictest positive value wins (`0`, the default, leaves only the per-provider cap). |
+| `queue_timeout` | Seconds a turn may wait for a slot (default 10), always clipped to the request's remaining budget. A saturated lane answers 503 with `Retry-After`, not an upstream error. |
 | `fallbacks` | Model ids the API may answer from when the requested model refuses (Anthropic's server-side-fallback beta). Empty by default. |
 | `system_prompt` | `system_reminder` (default) keeps the CLI's prompt and prepends the host's system text to the first user turn as a `<system-reminder>`; `default_system` appends it after the CLI's prompt with `--append-system-prompt-file`. No mode replaces the CLI's prompt, and the CLI's stdin cannot replay a system role. |
 
