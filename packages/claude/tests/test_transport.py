@@ -2962,27 +2962,24 @@ class TestCompatFallback:
 
 
 class TestPartialContextContracts:
-    """A partial context export must not split host and lane ContextVars."""
+    """A partial native context contract is rejected without channel splits."""
 
-    async def test_one_missing_context_function_uses_one_fallback_pair(self):
+    async def test_one_missing_context_function_disables_host_lending(self):
         import importlib
         import sys
         import llm_rosetta.contracts.transport as contract
+        from llm_rosetta_ext.claude.transport import _compat as current
 
         names = (
             "LaneRequestContext",
             "current_lane_request_context",
             "use_lane_request_context",
         )
+        existed = {name: hasattr(contract, name) for name in names}
         saved = {name: getattr(contract, name, None) for name in names}
-        # Released core may have none of these names.  Controlled stand-ins
-        # let both partial-export directions execute on every supported core.
-        from llm_rosetta_ext.claude.transport import _compat as current
-
         for name in names:
-            if saved[name] is None:
+            if not existed[name]:
                 setattr(contract, name, getattr(current, name))
-                saved[name] = getattr(current, name)
         transport_package = sys.modules.get("llm_rosetta_ext.claude.transport")
         saved_module = sys.modules.get("llm_rosetta_ext.claude.transport._compat")
         saved_parent = (
@@ -2990,38 +2987,42 @@ class TestPartialContextContracts:
             if transport_package is not None
             else None
         )
-        for missing in ("current_lane_request_context", "use_lane_request_context"):
-            try:
-                for name, value in saved.items():
-                    if value is not None:
-                        setattr(contract, name, value)
+        try:
+            for missing in ("current_lane_request_context", "use_lane_request_context"):
+                for name in names:
+                    setattr(contract, name, saved[name] or getattr(current, name))
                 delattr(contract, missing)
                 sys.modules.pop("llm_rosetta_ext.claude.transport._compat", None)
-                fallback = importlib.import_module(
-                    "llm_rosetta_ext.claude.transport._compat"
+                with pytest.raises(ImportError, match="partial lane request context"):
+                    importlib.import_module("llm_rosetta_ext.claude.transport._compat")
+                sys.modules.pop("llm_rosetta_ext.claude.transport._compat", None)
+                # The surviving native function may still be called by a host;
+                # the extension must not read a different channel beside it.
+                survivor_name = (
+                    "use_lane_request_context"
+                    if missing == "current_lane_request_context"
+                    else "current_lane_request_context"
                 )
-                assert (
-                    fallback.current_lane_request_context
-                    is not saved["current_lane_request_context"]
-                )
-                assert (
-                    fallback.use_lane_request_context
-                    is not saved["use_lane_request_context"]
-                )
-                context = fallback.LaneRequestContext(deadline=123.0)
-                with fallback.use_lane_request_context(context):
-                    assert fallback.current_lane_request_context() is context
-                assert fallback.current_lane_request_context() is None
-            finally:
-                for name, value in saved.items():
-                    if value is not None:
-                        setattr(contract, name, value)
-                if saved_module is not None:
-                    sys.modules["llm_rosetta_ext.claude.transport._compat"] = (
-                        saved_module
-                    )
-                if transport_package is not None and saved_parent is not None:
-                    transport_package._compat = saved_parent
+                assert hasattr(contract, survivor_name)
+        finally:
+            for name in names:
+                if existed[name]:
+                    setattr(contract, name, saved[name])
+                elif hasattr(contract, name):
+                    delattr(contract, name)
+            if saved_module is not None:
+                sys.modules["llm_rosetta_ext.claude.transport._compat"] = saved_module
+            if transport_package is not None and saved_parent is not None:
+                transport_package._compat = saved_parent
+            for name in names:
+                assert hasattr(contract, name) is existed[name], name
+
+    async def test_transport_handles_absent_context_getter(self, monkeypatch):
+        from llm_rosetta_ext.claude.transport import transport as claude_cli
+
+        monkeypatch.setattr(claude_cli, "current_lane_request_context", None)
+        transport = claude_cli.ClaudeCliTransport(timeout=30)
+        assert transport._request_context() == (None, None, None)
 
 
 class TestMissingCoreContracts:
@@ -3614,6 +3615,67 @@ class TestAttemptFactsAndDeadlines:
         assert snapshot["counters"]["timed_out"] == 1
         assert snapshot["global"]["active"] == 0
         assert snapshot["global"]["pending"] == 0
+
+    async def test_grant_racing_timeout_wakeup_has_one_owner(self, monkeypatch):
+        from llm_rosetta_ext.claude.transport import admission as admission_module
+
+        admission = admission_module._Admission()
+        first = await admission.acquire(
+            "claude",
+            limit=1,
+            global_limit=0,
+            max_pending=1,
+            global_max_pending=1,
+            timeout=10,
+            deadline=None,
+        )
+        original_abandon = admission._abandon
+        injected = False
+        boundary_waiter = None
+        granted_at_boundary = False
+
+        def abandon_at_boundary(waiter):
+            nonlocal injected, boundary_waiter, granted_at_boundary
+            if not injected:
+                injected = True
+                boundary_waiter = waiter
+                # Release through the real drain at the timeout boundary.  The
+                # normal post-wait granted check and _abandon must agree on one
+                # owner; no clock or asyncio global is modified.
+                first.release()
+                granted_at_boundary = waiter.granted
+            original_abandon(waiter)
+
+        monkeypatch.setattr(admission, "_abandon", abandon_at_boundary)
+        waiting = asyncio.create_task(
+            admission.acquire(
+                "claude",
+                limit=1,
+                global_limit=0,
+                max_pending=1,
+                global_max_pending=1,
+                timeout=10,
+                deadline=time.monotonic() + 0.01,
+            )
+        )
+        try:
+            permit = await asyncio.wait_for(waiting, timeout=2)
+        except LaneSaturatedError as exc:
+            assert exc.timed_out is True
+            permit = None
+        assert injected
+        assert boundary_waiter is not None
+        assert granted_at_boundary, "the injected release must really grant the waiter"
+        # The actual instrumented path is a grant followed by timeout cleanup:
+        # _abandon returns the newly granted permit before raising saturation.
+        assert permit is None
+        assert boundary_waiter.released
+        snapshot = admission.snapshot()
+        assert snapshot["global"]["active"] == 0
+        assert snapshot["global"]["pending"] == 0
+        assert snapshot["counters"]["admitted"] == 2
+        assert snapshot["counters"]["released"] == 2
+        assert snapshot["counters"]["timed_out"] == 1
 
     async def test_a_blocked_spawn_deadline_reaps_the_child_and_releases(
         self, monkeypatch, tmp_path

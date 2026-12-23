@@ -2232,7 +2232,11 @@ class ClaudeCliTransport(UpstreamTransport):
         before the task was created.  The proxy binds it per request; a host
         that cannot (or a transport used directly) leaves it ``None``.
         """
-        context = current_lane_request_context()
+        context = (
+            current_lane_request_context()
+            if current_lane_request_context is not None
+            else None
+        )
         if context is None:
             return None, None, None
         return context.deadline, context.is_disconnected, context
