@@ -2961,6 +2961,69 @@ class TestCompatFallback:
                 _compat.LaneSaturatedError("full", upstream_attempt="perhaps")
 
 
+class TestPartialContextContracts:
+    """A partial context export must not split host and lane ContextVars."""
+
+    async def test_one_missing_context_function_uses_one_fallback_pair(self):
+        import importlib
+        import sys
+        import llm_rosetta.contracts.transport as contract
+
+        names = (
+            "LaneRequestContext",
+            "current_lane_request_context",
+            "use_lane_request_context",
+        )
+        saved = {name: getattr(contract, name, None) for name in names}
+        # Released core may have none of these names.  Controlled stand-ins
+        # let both partial-export directions execute on every supported core.
+        from llm_rosetta_ext.claude.transport import _compat as current
+
+        for name in names:
+            if saved[name] is None:
+                setattr(contract, name, getattr(current, name))
+                saved[name] = getattr(current, name)
+        transport_package = sys.modules.get("llm_rosetta_ext.claude.transport")
+        saved_module = sys.modules.get("llm_rosetta_ext.claude.transport._compat")
+        saved_parent = (
+            getattr(transport_package, "_compat", None)
+            if transport_package is not None
+            else None
+        )
+        for missing in ("current_lane_request_context", "use_lane_request_context"):
+            try:
+                for name, value in saved.items():
+                    if value is not None:
+                        setattr(contract, name, value)
+                delattr(contract, missing)
+                sys.modules.pop("llm_rosetta_ext.claude.transport._compat", None)
+                fallback = importlib.import_module(
+                    "llm_rosetta_ext.claude.transport._compat"
+                )
+                assert (
+                    fallback.current_lane_request_context
+                    is not saved["current_lane_request_context"]
+                )
+                assert (
+                    fallback.use_lane_request_context
+                    is not saved["use_lane_request_context"]
+                )
+                context = fallback.LaneRequestContext(deadline=123.0)
+                with fallback.use_lane_request_context(context):
+                    assert fallback.current_lane_request_context() is context
+                assert fallback.current_lane_request_context() is None
+            finally:
+                for name, value in saved.items():
+                    if value is not None:
+                        setattr(contract, name, value)
+                if saved_module is not None:
+                    sys.modules["llm_rosetta_ext.claude.transport._compat"] = (
+                        saved_module
+                    )
+                if transport_package is not None and saved_parent is not None:
+                    transport_package._compat = saved_parent
+
+
 class TestMissingCoreContracts:
     """Missing imports execute the fallback, not just its class shape."""
 
@@ -3495,43 +3558,62 @@ class TestAttemptFactsAndDeadlines:
         assert snapshot["providers"]["claude"]["active"] == 0
         assert snapshot["counters"]["released"] == 1
 
-    async def test_a_release_racing_the_deadline_returns_the_permit(self):
+    async def test_release_before_deadline_grants_and_after_it_times_out(self):
         from llm_rosetta_ext.claude.transport.admission import _Admission
 
-        admission = _Admission()
-        first = await admission.acquire(
-            "claude",
-            limit=1,
-            global_limit=0,
-            max_pending=1,
-            global_max_pending=1,
-            timeout=10,
-            deadline=None,
-        )
-        waiting = asyncio.create_task(
-            admission.acquire(
+        async def acquire_pair(admission):
+            return await admission.acquire(
                 "claude",
                 limit=1,
                 global_limit=0,
                 max_pending=1,
                 global_max_pending=1,
                 timeout=10,
-                deadline=time.monotonic() + 0.05,
+                deadline=None,
             )
-        )
+
+        async def queued(admission, deadline):
+            return await admission.acquire(
+                "claude",
+                limit=1,
+                global_limit=0,
+                max_pending=1,
+                global_max_pending=1,
+                timeout=10,
+                deadline=deadline,
+            )
+
+        # Before expiry, release wins and ownership passes exactly once.
+        admission = _Admission()
+        first = await acquire_pair(admission)
+        waiting = asyncio.create_task(queued(admission, time.monotonic() + 1))
         await asyncio.sleep(0)
         first.release()
         permit = await waiting
-        try:
-            snapshot = admission.snapshot()
-            assert snapshot["providers"]["claude"]["active"] == 1
-            assert snapshot["providers"]["claude"]["pending"] == 0
-            assert snapshot["counters"]["admitted"] == 2
-        finally:
-            permit.release()
+        permit.release()
         snapshot = admission.snapshot()
-        assert snapshot["providers"]["claude"]["active"] == 0
-        assert snapshot["counters"]["admitted"] == snapshot["counters"]["released"]
+        assert snapshot["counters"]["admitted"] == 2
+        assert snapshot["counters"]["released"] == 2
+        assert snapshot["global"]["active"] == 0
+        assert snapshot["global"]["pending"] == 0
+
+        # After expiry, the waiter has already timed out.  A later release must
+        # not strand a second permit or resurrect the abandoned waiter.
+        admission = _Admission()
+        first = await acquire_pair(admission)
+        waiting = asyncio.create_task(queued(admission, time.monotonic() + 0.01))
+        await asyncio.sleep(0.03)
+        with pytest.raises(LaneSaturatedError) as caught:
+            await waiting
+        assert caught.value.timed_out is True
+        first.release()
+        await asyncio.sleep(0)
+        snapshot = admission.snapshot()
+        assert snapshot["counters"]["admitted"] == 1
+        assert snapshot["counters"]["released"] == 1
+        assert snapshot["counters"]["timed_out"] == 1
+        assert snapshot["global"]["active"] == 0
+        assert snapshot["global"]["pending"] == 0
 
     async def test_a_blocked_spawn_deadline_reaps_the_child_and_releases(
         self, monkeypatch, tmp_path

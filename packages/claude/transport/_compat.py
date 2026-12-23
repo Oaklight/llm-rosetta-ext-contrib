@@ -21,18 +21,21 @@ except ImportError:
     LaneSaturatedError = None
 
 try:  # Context support is independent of the saturation contract's version.
-    from llm_rosetta.contracts.transport import LaneRequestContext
+    from llm_rosetta.contracts.transport import (
+        LaneRequestContext,
+        current_lane_request_context,
+        use_lane_request_context,
+    )
 except ImportError:
     LaneRequestContext = None
-
-try:
-    from llm_rosetta.contracts.transport import current_lane_request_context
-except ImportError:
     current_lane_request_context = None
+    use_lane_request_context = None
 
-try:
-    from llm_rosetta.contracts.transport import use_lane_request_context
-except ImportError:
+# Getter and setter must always share one ContextVar.  Import them as a pair:
+# independent fallbacks would let the host bind a deadline in a variable the
+# lane never reads on an intermediate core.
+if current_lane_request_context is None or use_lane_request_context is None:
+    current_lane_request_context = None
     use_lane_request_context = None
 
 try:  # Added independently: an intermediate core may not have abandonment.
