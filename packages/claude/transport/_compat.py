@@ -30,10 +30,11 @@ except ImportError:
 
 try:  # Added independently: an intermediate core may not have abandonment.
     from llm_rosetta.contracts.transport import LaneAbandonedError
-except ImportError:
 
-    class LaneAbandonedError(Exception):
-        """The host reported that the client abandoned this lane call."""
+    SUPPORTS_LANE_ABANDONED = True
+except ImportError:
+    LaneAbandonedError = None
+    SUPPORTS_LANE_ABANDONED = False
 
 
 if LaneSaturatedError is None:
@@ -118,6 +119,7 @@ if current_lane_request_context is None or use_lane_request_context is None:
 
 
 __all__ = [
+    "SUPPORTS_LANE_ABANDONED",
     "LaneAbandonedError",
     "LaneRequestContext",
     "LaneSaturatedError",

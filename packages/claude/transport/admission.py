@@ -24,7 +24,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
-from ._compat import LaneAbandonedError, LaneSaturatedError
+from ._compat import SUPPORTS_LANE_ABANDONED, LaneAbandonedError, LaneSaturatedError
 
 
 class _ClientDisconnected(Exception):
@@ -197,12 +197,17 @@ class _Admission:
 
         Raises:
             LaneSaturatedError: The queue is full or the wait expired.
-            LaneAbandonedError: The host reported client abandonment.
-            asyncio.CancelledError: The caller's task was cancelled; nothing is held.
+            LaneAbandonedError: The host reported client abandonment, when the
+                installed contract provides it.
+            asyncio.CancelledError: The caller's task was cancelled, or the host
+                reported abandonment on an older contract; nothing is held.
         """
         if is_disconnected is not None and is_disconnected():
-            self.counters.abandoned += 1
-            raise LaneAbandonedError("client disconnected before admission")
+            if SUPPORTS_LANE_ABANDONED:
+                self.counters.abandoned += 1
+                raise LaneAbandonedError("client disconnected before admission")
+            self.counters.cancelled += 1
+            raise asyncio.CancelledError("client disconnected before admission")
         self.configure(provider, limit=limit, global_limit=global_limit)
         gate = self._providers[provider]
         started = time.monotonic()
@@ -260,8 +265,11 @@ class _Admission:
         except _ClientDisconnected:
             self._abandon(waiter)
             wait_task.cancel()
-            self.counters.abandoned += 1
-            raise LaneAbandonedError("client disconnected while queued") from None
+            if SUPPORTS_LANE_ABANDONED:
+                self.counters.abandoned += 1
+                raise LaneAbandonedError("client disconnected while queued") from None
+            self.counters.cancelled += 1
+            raise asyncio.CancelledError("client disconnected while queued") from None
         except asyncio.CancelledError:
             self._abandon(waiter)
             wait_task.cancel()

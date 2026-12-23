@@ -30,6 +30,7 @@ from llm_rosetta.contracts.transport import (
     UpstreamTimeoutError,
 )
 from llm_rosetta_ext.claude.transport._compat import (
+    SUPPORTS_LANE_ABANDONED,
     LaneAbandonedError,
     LaneRequestContext,
     LaneSaturatedError,
@@ -2285,13 +2286,21 @@ class TestTurn:
                 use_lane_request_context(
                     LaneRequestContext(is_disconnected=lambda: True)
                 ),
-                pytest.raises(LaneAbandonedError),
+                pytest.raises(
+                    LaneAbandonedError
+                    if SUPPORTS_LANE_ABANDONED
+                    else asyncio.CancelledError
+                ),
             ):
                 await transport.send_streaming(provider, "", _turn())
             snapshot = transport.capacity_snapshot()
             assert snapshot["providers"]["claude"]["pending"] == 0
-            assert snapshot["counters"]["abandoned"] == 1
-            assert snapshot["counters"]["cancelled"] == 0
+            if SUPPORTS_LANE_ABANDONED:
+                assert snapshot["counters"]["abandoned"] == 1
+                assert snapshot["counters"]["cancelled"] == 0
+            else:
+                assert snapshot["counters"]["abandoned"] == 0
+                assert snapshot["counters"]["cancelled"] == 1
             await first.close()
             again = await asyncio.wait_for(
                 transport.send_streaming(provider, "", _turn()), timeout=5
@@ -2932,9 +2941,60 @@ class TestCompatFallback:
         error = _compat.LaneSaturatedError("full", upstream_attempt="not_started")
         assert error.upstream_attempt == "not_started"
         assert error.as_profile()["upstream_attempt"] == "not_started"
-        assert issubclass(_compat.LaneAbandonedError, Exception)
+        if _compat.SUPPORTS_LANE_ABANDONED:
+            assert issubclass(_compat.LaneAbandonedError, Exception)
+        else:
+            assert _compat.LaneAbandonedError is None
         with pytest.raises(ValueError, match="invalid upstream_attempt"):
             _compat.LaneSaturatedError("full", upstream_attempt="perhaps")
+
+
+class TestLegacyHostAbandonment:
+    async def test_old_contract_keeps_cancellation_behavior(self, monkeypatch):
+        """Without native abandonment, disconnect retains CancelledError."""
+        import importlib
+        import sys
+        import llm_rosetta.contracts.transport as contract
+
+        if not hasattr(contract, "LaneAbandonedError"):
+            pytest.skip("installed core predates LaneAbandonedError")
+        saved_error = contract.LaneAbandonedError
+        saved_compat = sys.modules.get("llm_rosetta_ext.claude.transport._compat")
+        saved_admission = sys.modules.get("llm_rosetta_ext.claude.transport.admission")
+        try:
+            del contract.LaneAbandonedError
+            sys.modules.pop("llm_rosetta_ext.claude.transport._compat", None)
+            sys.modules.pop("llm_rosetta_ext.claude.transport.admission", None)
+            partial = importlib.import_module(
+                "llm_rosetta_ext.claude.transport._compat"
+            )
+            legacy = importlib.import_module(
+                "llm_rosetta_ext.claude.transport.admission"
+            )
+            assert partial.SUPPORTS_LANE_ABANDONED is False
+            instance = legacy._Admission()
+            with pytest.raises(asyncio.CancelledError):
+                await instance.acquire(
+                    "claude",
+                    limit=1,
+                    global_limit=0,
+                    max_pending=1,
+                    global_max_pending=1,
+                    timeout=1,
+                    deadline=None,
+                    is_disconnected=lambda: True,
+                )
+            counters = instance.snapshot()["counters"]
+            assert counters["cancelled"] == 1
+            assert counters["abandoned"] == 0
+        finally:
+            contract.LaneAbandonedError = saved_error
+            if saved_compat is not None:
+                sys.modules["llm_rosetta_ext.claude.transport._compat"] = saved_compat
+            if saved_admission is not None:
+                sys.modules["llm_rosetta_ext.claude.transport.admission"] = (
+                    saved_admission
+                )
 
 
 class TestReviewContractEdges:
@@ -2967,7 +3027,8 @@ class TestReviewContractEdges:
                 partial.current_lane_request_context
                 is saved["current_lane_request_context"]
             )
-            assert issubclass(partial.LaneAbandonedError, Exception)
+            assert partial.SUPPORTS_LANE_ABANDONED is False
+            assert partial.LaneAbandonedError is None
         finally:
             for name, value in saved.items():
                 setattr(contract, name, value)
