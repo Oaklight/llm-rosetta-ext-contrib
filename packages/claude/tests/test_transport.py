@@ -17,6 +17,7 @@ import asyncio
 import copy
 import json
 import sys
+import inspect
 import textwrap
 import time
 from dataclasses import dataclass, field
@@ -2938,15 +2939,24 @@ class TestCompatFallback:
     def test_attempt_fact_and_abandonment_are_available(self) -> None:
         from llm_rosetta_ext.claude.transport import _compat
 
-        error = _compat.LaneSaturatedError("full", upstream_attempt="not_started")
-        assert error.upstream_attempt == "not_started"
-        assert error.as_profile()["upstream_attempt"] == "not_started"
+        supports_attempt = (
+            "upstream_attempt"
+            in inspect.signature(_compat.LaneSaturatedError).parameters
+        )
+        if supports_attempt:
+            error = _compat.LaneSaturatedError("full", upstream_attempt="not_started")
+            assert error.upstream_attempt == "not_started"
+            assert error.as_profile()["upstream_attempt"] == "not_started"
+        else:
+            error = _compat.LaneSaturatedError("full")
+            assert not hasattr(error, "upstream_attempt")
         if _compat.SUPPORTS_LANE_ABANDONED:
             assert issubclass(_compat.LaneAbandonedError, Exception)
         else:
             assert _compat.LaneAbandonedError is None
-        with pytest.raises(ValueError, match="invalid upstream_attempt"):
-            _compat.LaneSaturatedError("full", upstream_attempt="perhaps")
+        if supports_attempt:
+            with pytest.raises(ValueError, match="invalid upstream_attempt"):
+                _compat.LaneSaturatedError("full", upstream_attempt="perhaps")
 
 
 class TestAdmissionResidualRaces:
@@ -3059,6 +3069,9 @@ class TestLegacyHostAbandonment:
         saved_error = contract.LaneAbandonedError
         saved_compat = sys.modules.get("llm_rosetta_ext.claude.transport._compat")
         saved_admission = sys.modules.get("llm_rosetta_ext.claude.transport.admission")
+        transport_package = sys.modules.get("llm_rosetta_ext.claude.transport")
+        saved_parent_compat = getattr(transport_package, "_compat", None)
+        saved_parent_admission = getattr(transport_package, "admission", None)
         try:
             del contract.LaneAbandonedError
             sys.modules.pop("llm_rosetta_ext.claude.transport._compat", None)
@@ -3093,6 +3106,11 @@ class TestLegacyHostAbandonment:
                 sys.modules["llm_rosetta_ext.claude.transport.admission"] = (
                     saved_admission
                 )
+            if transport_package is not None:
+                if saved_parent_compat is not None:
+                    transport_package._compat = saved_parent_compat
+                if saved_parent_admission is not None:
+                    transport_package.admission = saved_parent_admission
 
 
 class TestReviewContractEdges:
@@ -3113,6 +3131,8 @@ class TestReviewContractEdges:
             pytest.skip("installed core lacks the base admission contract")
         saved = {name: getattr(contract, name) for name in names}
         abandoned = getattr(contract, "LaneAbandonedError", None)
+        transport_package = sys.modules.get("llm_rosetta_ext.claude.transport")
+        saved_parent_compat = getattr(transport_package, "_compat", None)
         try:
             if abandoned is not None:
                 delattr(contract, "LaneAbandonedError")
@@ -3133,6 +3153,8 @@ class TestReviewContractEdges:
             if abandoned is not None:
                 contract.LaneAbandonedError = abandoned
             sys.modules["llm_rosetta_ext.claude.transport._compat"] = _compat
+            if transport_package is not None and saved_parent_compat is not None:
+                transport_package._compat = saved_parent_compat
 
     async def test_predicate_error_is_not_counted_as_cancellation(
         self, monkeypatch, tmp_path
@@ -3201,5 +3223,7 @@ class TestAttemptFactsAndDeadlines:
         assert snapshot["providers"]["claude"]["pending"] == 0
 
     def test_saturation_rejects_invalid_attempt_fact(self):
+        if "upstream_attempt" not in inspect.signature(LaneSaturatedError).parameters:
+            pytest.skip("installed core predates upstream_attempt")
         with pytest.raises(ValueError, match="invalid upstream_attempt"):
             LaneSaturatedError("full", upstream_attempt="perhaps")
