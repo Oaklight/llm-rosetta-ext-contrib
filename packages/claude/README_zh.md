@@ -43,6 +43,10 @@ shim 在每个选项的默认值旁记录了其说明:
 | `env`, `env_unset` | 环境变量的覆盖与移除。shim 会移除网关进程的 Anthropic 计费变量。 |
 | `upstream` | 让该轮经由组织网关而不是 Anthropic 的 API 发送。 |
 | `processes` | 可同时运行的轮次数(默认 1;每个约占 ~250 MB)。 |
+| `max_pending` | 本 provider 上可等待进程槽位的轮次数(默认 8;`0` 表示立即拒绝)。 |
+| `global_max_pending` | 本 transport 上所有 provider 的等待轮次硬上限(默认 64;`0` 表示关闭)。 |
+| `global_processes` | 本 transport 上所有 provider 的进程硬上限,取最小正值(`0` 为默认,仅保留单 provider 上限)。 |
+| `queue_timeout` | 轮次等待槽位的秒数(默认 10),并始终截断到请求剩余预算。饱和时返回带 `Retry-After` 的 503,而非上游错误。 |
 | `fallbacks` | 当请求的模型拒绝时,API 可改用其作答的模型 id(Anthropic 的 server-side-fallback beta)。默认为空。 |
 | `system_prompt` | `system_reminder`(默认)保留 CLI 的提示词,并把宿主的系统文本作为 `<system-reminder>` 放到第一个用户轮次之前;`default_system` 通过 `--append-system-prompt-file` 把它追加在 CLI 的提示词之后。没有任何模式会替换 CLI 的提示词,且 CLI 的 stdin 无法重放 system 角色。 |
 
