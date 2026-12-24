@@ -37,8 +37,10 @@ response.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import base64
+import os
 import secrets
 import socket
 import ssl
@@ -176,6 +178,51 @@ def _env_proxy(upstream: SplitResult) -> SplitResult | None:
 def _proxy_label(proxy: SplitResult) -> str:
     """``host:port`` of a proxy; its credential never appears in a message."""
     return f"{proxy.hostname}:{proxy.port or 80}"
+
+
+@functools.lru_cache(maxsize=4)
+def _tls_context(stamp: tuple[Any, ...]) -> ssl.SSLContext:
+    """One verifying client context per state of the trust store.
+
+    ``ssl.create_default_context()`` reads the whole CA bundle again on every
+    call, about 7 ms of CPU on a 120-certificate bundle, and the relay made one
+    per forwarded turn.  A context holds no per-connection state, so every turn
+    shares it.  *stamp* names the trust store (see :func:`_trust_store_stamp`),
+    so a replaced bundle builds a new context instead of serving a stale one.
+    """
+    del stamp  # the cache key only
+    return ssl.create_default_context()
+
+
+def _trust_store_stamp() -> tuple[Any, ...]:
+    """What identifies the trust store OpenSSL would load right now.
+
+    The environment variables it reads and the modification stamp of the bundle
+    file and the hashed directory, so an in-place bundle update (an operator
+    refreshing the system CA file) still reaches the next turn.
+    """
+    paths = ssl.get_default_verify_paths()
+    cafile = os.environ.get("SSL_CERT_FILE") or paths.cafile
+    capath = os.environ.get("SSL_CERT_DIR") or paths.capath
+    stamps: list[Any] = []
+    for entry in (cafile, capath):
+        try:
+            info = os.stat(entry) if entry else None
+        except OSError:
+            info = None
+        stamps.append(
+            (entry, info.st_mtime_ns, info.st_size) if info is not None else (entry,)
+        )
+    return (
+        os.environ.get("SSL_CERT_FILE"),
+        os.environ.get("SSL_CERT_DIR"),
+        *stamps,
+    )
+
+
+def _default_tls_context() -> ssl.SSLContext:
+    """The shared verifying context for the current trust store."""
+    return _tls_context(_trust_store_stamp())
 
 
 def _open_tunnel(
@@ -393,9 +440,8 @@ class Relay:
             self._models_task = asyncio.create_task(self._query_models(headers))
             await _reply(writer, 400, _MODELS_LOCAL_ANSWER)
             return
-        forwarded = self._rewritten(body)
+        forwarded = self._forwarded_body(body)
         if self._fallbacks:
-            forwarded = self._with_fallbacks(forwarded)
             headers = self._with_fallback_beta(headers)
         await self._forward(target[len(prefix) :], headers, forwarded, writer)
 
@@ -443,12 +489,14 @@ class Relay:
         out["anthropic-beta"] = SERVER_SIDE_FALLBACK_BETA
         return out
 
-    def _rewritten(self, body: bytes) -> bytes:
-        """Apply the transport's rewrite to the CLI's request body.
+    def _forwarded_body(self, body: bytes) -> bytes:
+        """The body to forward: the rewrite, then the fallback models.
 
-        A rewrite that cannot be applied — a body this relay cannot parse, a
-        hook that raises, a result that is not a mapping — leaves the request
-        as the CLI built it.  The turn must not fail over an optimisation.
+        Both steps used to parse and serialise the whole history on their own.
+        When the rewrite applied and fallbacks are configured, the rewritten
+        mapping takes the ``fallbacks`` key before its single serialisation;
+        the bytes are the ones the two passes produced.  A body the rewrite
+        left alone goes through :meth:`_with_fallbacks` as before.
 
         Args:
             body: The request body the CLI posted.
@@ -456,24 +504,54 @@ class Relay:
         Returns:
             The body to forward.
         """
+        if not self._fallbacks:
+            return self._rewritten(body)
+        rewritten = self._rewritten_payload(body)
+        if rewritten is None:
+            return self._with_fallbacks(body)
+        if not rewritten.get("fallbacks"):
+            rewritten["fallbacks"] = [{"model": model} for model in self._fallbacks]
+        return json.dumps(rewritten, ensure_ascii=False).encode("utf-8")
+
+    def _rewritten_payload(self, body: bytes) -> dict[str, Any] | None:
+        """The rewrite's result as a mapping, or ``None`` to keep *body*.
+
+        A rewrite that cannot be applied — a body this relay cannot parse, a
+        hook that raises, a result that is not a mapping — leaves the request
+        as the CLI built it.  The turn must not fail over an optimisation.
+        """
         if self._rewrite is None:
-            return body
+            return None
         try:
             payload = json.loads(body) if body else None
         except ValueError:
             payload = None
         if not isinstance(payload, dict):
             self._restored = False
-            return body
+            return None
         try:
             rewritten = self._rewrite(payload)
         except Exception:  # noqa: BLE001 - a rewrite must never fail a turn
             self._restored = False
-            return body
+            return None
         if not isinstance(rewritten, dict):
             self._restored = False
-            return body
+            return None
         self._restored = rewritten is not payload
+        return rewritten
+
+    def _rewritten(self, body: bytes) -> bytes:
+        """Apply the transport's rewrite to the CLI's request body.
+
+        Args:
+            body: The request body the CLI posted.
+
+        Returns:
+            The body to forward.
+        """
+        rewritten = self._rewritten_payload(body)
+        if rewritten is None:
+            return body
         return json.dumps(rewritten, ensure_ascii=False).encode("utf-8")
 
     @property
@@ -514,9 +592,7 @@ class Relay:
         """Send one request upstream and copy its response back verbatim."""
         host = self._upstream.hostname or ""
         port = self._upstream.port or (443 if self._upstream.scheme == "https" else 80)
-        context = (
-            ssl.create_default_context() if self._upstream.scheme == "https" else None
-        )
+        context = _default_tls_context() if self._upstream.scheme == "https" else None
         proxy = self._proxy
         via = f" through the proxy {_proxy_label(proxy)}" if proxy else ""
         try:
@@ -610,9 +686,7 @@ class Relay:
         """
         host = self._upstream.hostname or ""
         port = self._upstream.port or (443 if self._upstream.scheme == "https" else 80)
-        context = (
-            ssl.create_default_context() if self._upstream.scheme == "https" else None
-        )
+        context = _default_tls_context() if self._upstream.scheme == "https" else None
         try:
             reader, writer = await asyncio.wait_for(
                 self._connect(host, port, context), timeout=self._timeout
