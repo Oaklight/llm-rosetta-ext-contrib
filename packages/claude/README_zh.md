@@ -31,6 +31,27 @@ CLI 照常对其请求签名,中继在本地应答该请求,并复用其 header 
 不消耗任何模型 token,读取一结束 CLI 就会被停止。
 该列表跟随已登录的账号。
 
+## CLI 版本与可选流量
+
+`plugin.yaml` 将新安装的外部 CLI 固定为 **2.1.356**，最低兼容版本仍为
+**2.1.299**。2026-12-23 的隔离真实 canary 已验证 School 账号上的
+`claude-haiku-5-5`、`claude-sonnet-5-5`、`claude-opus-5-5`、
+`claude-sonnet-5-6` 和 `claude-opus-5-6`。Personal 账号在推理前返回每周用量限制
+429，因此这里不证明 Personal 可用，也不证明延迟改善。
+
+修改 manifest **不会**自动升级已有 CLI。显式安装或升级受管理的外部程序时执行：
+
+```bash
+llm-rosetta ext install-cli claude
+llm-rosetta ext doctor claude
+```
+
+安装器会替换自己管理的旧固定版本 npm 目录并更新入口链接。它不会替换全局 npm 安装，也不会修改当前 shell 的 `PATH`；直接执行 `claude --version` 仍可能显示较旧的全局版本。请用 `ext doctor` 或显式的受管理 `<tools>/bin/claude --version` 路径验证受管理的安装。
+
+Core 0.14.3 及更新版本会比较已安装版本与固定版本，并对兼容的旧安装提供 **Upgrade** 操作，因此 minimum 为 2.1.299、pin 为 2.1.356 时，已安装的 2.1.299 会显示该操作。较旧 core 只在最低版本检查失败时提供命令；上述显式命令两种版本都可用。Gateway 升级 UI 由单独工作实现，本 extension PR 不修改它。
+
+推理子进程默认设置 `DISABLE_TELEMETRY=1` 和 `DISABLE_AUTOUPDATER=1`。这些标志只关闭可选遥测和自我更新流量，不关闭 CLI OAuth 登录或 quota `get_usage` 探测。目录/模型发现轮次不会获得这两个新默认值，而保留调用方环境及显式 provider 覆盖。provider 的 `transport_options.env` 可在任何轮次覆盖这两个值。不会强制设置范围更广的 `NONESSENTIAL_TRAFFIC` 或 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`，因为它们还可能抑制插件和目录流量。quota 命令保持现有环境与登录行为。
+
 ## Lane 选项
 
 `transport_options` 由 transport 读取并校验;provider 条目可以覆盖任何键。

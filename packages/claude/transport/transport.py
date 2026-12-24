@@ -403,6 +403,13 @@ _FIXED_ENV: dict[str, str] = {
     "ENABLE_TOOL_SEARCH": "false",
 }
 
+#: Optional traffic disabled for inference turns only.  Catalogue turns use
+#: the same CLI and auth profile but must retain discovery/update behavior.
+_INFERENCE_ENV: dict[str, str] = {
+    "DISABLE_TELEMETRY": "1",
+    "DISABLE_AUTOUPDATER": "1",
+}
+
 #: Names whose inherited value would override the request's own parameters.
 #: They are removed before a shim's ``env`` is applied, so an explicit shim
 #: value still wins, but a value inherited from the gateway process does not.
@@ -1162,11 +1169,12 @@ def _spawn_argv(
     return argv
 
 
-def _spawn_env(options: ClaudeOptions) -> dict[str, str]:
+def _spawn_env(options: ClaudeOptions, *, inference: bool = True) -> dict[str, str]:
     """The CLI environment: the gateway's, minus the unset names, plus overrides.
 
     Args:
         options: The lane's validated options.
+        inference: Whether this is a model turn rather than a catalogue read.
 
     Returns:
         The environment mapping for the child.
@@ -1181,6 +1189,11 @@ def _spawn_env(options: ClaudeOptions) -> dict[str, str]:
     env.update({str(key): str(value) for key, value in options.env.items()})
     for key, value in _FIXED_ENV.items():
         env.setdefault(key, value)
+    if inference:
+        # Optional telemetry and self-update only.  Authentication, quota,
+        # and model discovery keep their existing behavior; provider env wins.
+        for key, value in _INFERENCE_ENV.items():
+            env.setdefault(key, value)
     return env
 
 
@@ -2643,7 +2656,7 @@ class ClaudeCliTransport(UpstreamTransport):
             os.path.join(workdir, "settings.json"),
             effort,
         )
-        env = _spawn_env(options)
+        env = _spawn_env(options, inference=not models)
         max_tokens = _max_output_tokens(extras)
         if max_tokens is not None:
             env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(max_tokens)

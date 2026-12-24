@@ -32,6 +32,38 @@ locally and reuses its headers for `GET /v1/models`, paging with `after_id`.
 No model tokens are spent, and the CLI is stopped as soon as the read settles.
 The list follows the signed-in account.
 
+## CLI version and optional traffic
+
+New external-CLI installs are pinned to **2.1.356** by `plugin.yaml`; the
+minimum remains **2.1.299** because the lane still supports that version.
+The pin is verified by an isolated real canary on 2026-12-23: School succeeded
+with `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`,
+`claude-sonnet-5-6`, and `claude-opus-5-6`. Personal returned its account's
+weekly usage-limit 429 before inference, so this is not evidence of Personal
+availability or of a latency improvement.
+
+Changing the manifest does **not** upgrade an existing CLI by itself. To install or upgrade the managed external program explicitly, run:
+
+```bash
+llm-rosetta ext install-cli claude
+llm-rosetta ext doctor claude
+```
+
+The installer replaces its older pinned npm directory and updates the managed entry links. It does not replace a global npm installation or change the current shell's `PATH`; a bare `claude --version` can therefore still report an older global binary. Use `ext doctor` or the explicit managed `<tools>/bin/claude --version` path to verify the managed installation.
+
+Core 0.14.3 and later compare the found version with the pin and offer **Upgrade** for a compatible older installation, so 2.1.299 with minimum 2.1.299 and pin 2.1.356 gets that action. Older core releases offered the command only when the minimum check failed; the explicit command above works on either version. The gateway upgrade UI is implemented separately and is not changed by this extension PR.
+
+Inference child processes default `DISABLE_TELEMETRY=1` and
+`DISABLE_AUTOUPDATER=1`. These flags are limited to optional telemetry and
+self-update traffic. They do not disable the CLI's OAuth login or quota
+`get_usage` probe. Catalogue/model-discovery turns do not receive these new
+defaults; they retain the caller's environment and any explicit provider
+overrides. Provider `transport_options.env` can override either value on any
+turn. The broader `NONESSENTIAL_TRAFFIC` and
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` switches are not forced because
+they can also suppress plugin and catalogue traffic. The quota command keeps
+its existing environment and login behavior.
+
 ## Lane options
 
 `transport_options` is read and validated by the transport; a provider entry
