@@ -28,6 +28,20 @@ FAKE_CLI = textwrap.dedent(
     """
     import json, os, sys, urllib.error, urllib.request
 
+    log = os.environ.get("FAKE_CLI_LOG", "")
+    if log:
+        with open(log, "w", encoding="utf-8") as handle:
+            json.dump({name: os.environ.get(name) for name in (
+                "DISABLE_TELEMETRY",
+                "DISABLE_AUTOUPDATER",
+                "NONESSENTIAL_TRAFFIC",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+                "CLAUDE_CONFIG_DIR",
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "ANTHROPIC_MODEL",
+            )}, handle)
+
     base = os.environ.get("ANTHROPIC_BASE_URL", "")
     queried = None
     for line in sys.stdin:
@@ -80,10 +94,10 @@ class FakeProvider:
 
 
 def _provider(
-    argv: tuple[str, ...], *, upstream: str, exchange: Any = None
+    argv: tuple[str, ...], *, upstream: str, exchange: Any = None, **options: Any
 ) -> FakeProvider:
     return FakeProvider(
-        transport_options={"argv": list(argv), "upstream": upstream},
+        transport_options={"argv": list(argv), "upstream": upstream, **options},
         auth_exchange=exchange,
         auth_context=object() if exchange is not None else None,
     )
@@ -287,6 +301,67 @@ class TestTheCatalogue:
         upstream = asyncio.run(scenario())
 
         assert all(r["method"] == "GET" for r in upstream.requests)
+
+    def test_catalogue_does_not_apply_inference_traffic_defaults(
+        self, tmp_path, monkeypatch
+    ):
+        """Discovery keeps its environment; only inference gets the new flags."""
+        log = tmp_path / "env.json"
+        monkeypatch.setenv("FAKE_CLI_LOG", str(log))
+        monkeypatch.delenv("DISABLE_TELEMETRY", raising=False)
+        monkeypatch.delenv("DISABLE_AUTOUPDATER", raising=False)
+        monkeypatch.setenv("NONESSENTIAL_TRAFFIC", "caller-value")
+        monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "caller-value")
+        cli = _write_cli(tmp_path)
+
+        async def scenario() -> FakeUpstream:
+            upstream = FakeUpstream([{"data": [{"id": "m1"}]}])
+            url = await upstream.start()
+            try:
+                transport = ClaudeCliTransport(timeout=30)
+                provider = _provider(cli, upstream=url)
+                await transport.list_models(
+                    cast(TransportProvider, provider), "/models", timeout=30.0
+                )
+                return upstream
+            finally:
+                await upstream.close()
+
+        upstream = asyncio.run(scenario())
+        env = json.loads(log.read_text(encoding="utf-8"))
+        assert env["DISABLE_TELEMETRY"] is None
+        assert env["DISABLE_AUTOUPDATER"] is None
+        assert env["NONESSENTIAL_TRAFFIC"] == "caller-value"
+        assert env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "caller-value"
+        assert all(r["method"] == "GET" for r in upstream.requests)
+
+    def test_catalogue_preserves_explicit_traffic_overrides(
+        self, tmp_path, monkeypatch
+    ):
+        log = tmp_path / "env.json"
+        monkeypatch.setenv("FAKE_CLI_LOG", str(log))
+        cli = _write_cli(tmp_path)
+
+        async def scenario() -> None:
+            upstream = FakeUpstream([{"data": [{"id": "m1"}]}])
+            url = await upstream.start()
+            try:
+                transport = ClaudeCliTransport(timeout=30)
+                provider = _provider(
+                    cli,
+                    upstream=url,
+                    env={"DISABLE_TELEMETRY": "1", "DISABLE_AUTOUPDATER": "1"},
+                )
+                await transport.list_models(
+                    cast(TransportProvider, provider), "/models", timeout=30.0
+                )
+            finally:
+                await upstream.close()
+
+        asyncio.run(scenario())
+        env = json.loads(log.read_text(encoding="utf-8"))
+        assert env["DISABLE_TELEMETRY"] == "1"
+        assert env["DISABLE_AUTOUPDATER"] == "1"
 
     def test_a_signed_out_lane_names_the_sign_in(self, tmp_path):
         cli = _write_cli(tmp_path)

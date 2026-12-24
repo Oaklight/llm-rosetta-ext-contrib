@@ -149,6 +149,16 @@ FAKE_CLI = textwrap.dedent(
              "DISABLE_COMPACT",
              "ENABLE_TOOL_SEARCH",
              "CLAUDE_CODE_MAX_RETRIES",
+             "DISABLE_TELEMETRY",
+             "DISABLE_AUTOUPDATER",
+             "NONESSENTIAL_TRAFFIC",
+             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+             "ANTHROPIC_API_KEY",
+             "ANTHROPIC_AUTH_TOKEN",
+             "ANTHROPIC_BASE_URL",
+             "ANTHROPIC_MODEL",
+             "CLAUDE_CODE_ENTRYPOINT",
+             "CLAUDE_CONFIG_DIR",
          )},
          removed=os.environ.get("FAKE_CLI_REMOVED"),
          kept=os.environ.get("FAKE_CLI_KEPT"),
@@ -1632,6 +1642,8 @@ class TestTurn:
         monkeypatch.setenv("FAKE_CLI_MODE", "stream")
         log = tmp_path / "cli.jsonl"
         monkeypatch.setenv("FAKE_CLI_LOG", str(log))
+        monkeypatch.delenv("DISABLE_TELEMETRY", raising=False)
+        monkeypatch.delenv("DISABLE_AUTOUPDATER", raising=False)
         transport = ClaudeCliTransport(timeout=30)
 
         stream = await transport.send_streaming(
@@ -1717,6 +1729,8 @@ class TestTurn:
         monkeypatch.setenv("FAKE_CLI_MODE", "stream")
         log = tmp_path / "cli.jsonl"
         monkeypatch.setenv("FAKE_CLI_LOG", str(log))
+        monkeypatch.delenv("DISABLE_TELEMETRY", raising=False)
+        monkeypatch.delenv("DISABLE_AUTOUPDATER", raising=False)
         transport = ClaudeCliTransport(timeout=30)
 
         stream = await transport.send_streaming(
@@ -2514,6 +2528,147 @@ class TestTurn:
         start = _start(log)
         assert start["removed"] is None
         assert start["kept"] == "yes"
+
+    async def test_inference_defaults_disable_telemetry_and_self_update(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        log = tmp_path / "cli.jsonl"
+        monkeypatch.setenv("FAKE_CLI_LOG", str(log))
+        monkeypatch.delenv("DISABLE_TELEMETRY", raising=False)
+        monkeypatch.delenv("DISABLE_AUTOUPDATER", raising=False)
+        transport = ClaudeCliTransport(timeout=30)
+
+        stream = await transport.send_streaming(
+            _provider(_write_cli(tmp_path)), "", _turn()
+        )
+        try:
+            [event async for event in stream]
+        finally:
+            await stream.close()
+            await transport.close()
+
+        env = _start(log)["env"]
+        assert env["DISABLE_TELEMETRY"] == "1"
+        assert env["DISABLE_AUTOUPDATER"] == "1"
+
+    async def test_shipped_auth_environment_is_preserved(self, monkeypatch, tmp_path):
+        """The real shim config keeps its profile and auth scrubbing."""
+        import yaml
+
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        log = tmp_path / "cli.jsonl"
+        monkeypatch.setenv("FAKE_CLI_LOG", str(log))
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "must-not-reach-child")
+        monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "must-not-reach-child")
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://invalid.example")
+        monkeypatch.setenv("ANTHROPIC_MODEL", "must-not-override-model")
+        monkeypatch.delenv("DISABLE_TELEMETRY", raising=False)
+        monkeypatch.delenv("DISABLE_AUTOUPDATER", raising=False)
+        leaf = yaml.safe_load(
+            (Path(__file__).resolve().parents[1] / "llm" / "provider.yaml").read_text(
+                encoding="utf-8"
+            )
+        )
+        connection = leaf["connection"]
+        options = connection["transport_options"]
+        provider = _provider(
+            _write_cli(tmp_path),
+            env=options["env"],
+            unset=tuple(options["env_unset"]),
+            args=tuple(options["args"]),
+        )
+        transport = ClaudeCliTransport(timeout=30)
+
+        stream = await transport.send_streaming(provider, "", _turn())
+        try:
+            [event async for event in stream]
+        finally:
+            await stream.close()
+            await transport.close()
+
+        start = _start(log)
+        env = start["env"]
+        assert env["DISABLE_TELEMETRY"] == "1"
+        assert env["DISABLE_AUTOUPDATER"] == "1"
+        assert env["ANTHROPIC_API_KEY"] is None
+        assert env["ANTHROPIC_AUTH_TOKEN"] is None
+        assert env["ANTHROPIC_MODEL"] is None
+        assert env["ANTHROPIC_BASE_URL"].startswith("http://127.0.0.1:")
+        assert start["argv"][-2:] == ["--setting-sources", "user"]
+        assert env["CLAUDE_CODE_ENTRYPOINT"] == "llm-rosetta"
+        assert env["CLAUDE_CONFIG_DIR"].endswith("/claude")
+        settings = start["settings"]["env"]
+        assert settings["ANTHROPIC_BASE_URL"].startswith("http://127.0.0.1:")
+
+    async def test_inference_disables_only_telemetry_and_self_update(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        log = tmp_path / "cli.jsonl"
+        monkeypatch.setenv("FAKE_CLI_LOG", str(log))
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "must-not-reach-child")
+        monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "must-not-reach-child")
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://invalid.example")
+        monkeypatch.setenv("ANTHROPIC_MODEL", "must-not-override-model")
+        monkeypatch.setenv("NONESSENTIAL_TRAFFIC", "caller-value")
+        monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "caller-value")
+        monkeypatch.delenv("DISABLE_TELEMETRY", raising=False)
+        monkeypatch.delenv("DISABLE_AUTOUPDATER", raising=False)
+        provider = _provider(
+            _write_cli(tmp_path),
+            env={"DISABLE_TELEMETRY": "caller-override"},
+            unset=(
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "ANTHROPIC_BASE_URL",
+                "ANTHROPIC_MODEL",
+            ),
+        )
+        transport = ClaudeCliTransport(timeout=30)
+
+        stream = await transport.send_streaming(provider, "", _turn())
+        try:
+            [event async for event in stream]
+        finally:
+            await stream.close()
+            await transport.close()
+
+        env = _start(log)["env"]
+        assert env["DISABLE_TELEMETRY"] == "caller-override"
+        assert env["DISABLE_AUTOUPDATER"] == "1"
+        # Broad nonessential-traffic switches are deliberately not forced:
+        # they can suppress plugin/model catalogue traffic as well as telemetry.
+        assert env["NONESSENTIAL_TRAFFIC"] == "caller-value"
+        assert env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "caller-value"
+        assert env["ANTHROPIC_API_KEY"] is None
+        assert env["ANTHROPIC_AUTH_TOKEN"] is None
+        # The per-turn relay replaces the inherited upstream URL by design.
+        assert env["ANTHROPIC_BASE_URL"].startswith("http://127.0.0.1:")
+        assert env["ANTHROPIC_MODEL"] is None
+
+    async def test_telemetry_and_updater_defaults_can_be_overridden(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("FAKE_CLI_MODE", "stream")
+        log = tmp_path / "cli.jsonl"
+        monkeypatch.setenv("FAKE_CLI_LOG", str(log))
+        provider = _provider(
+            _write_cli(tmp_path),
+            env={"DISABLE_TELEMETRY": "0", "DISABLE_AUTOUPDATER": "0"},
+        )
+        transport = ClaudeCliTransport(timeout=30)
+
+        stream = await transport.send_streaming(provider, "", _turn())
+        try:
+            [event async for event in stream]
+        finally:
+            await stream.close()
+            await transport.close()
+
+        env = _start(log)["env"]
+        assert env["DISABLE_TELEMETRY"] == "0"
+        assert env["DISABLE_AUTOUPDATER"] == "0"
 
     async def test_a_missing_cli_names_the_command(self, tmp_path):
         transport = ClaudeCliTransport(timeout=5)
