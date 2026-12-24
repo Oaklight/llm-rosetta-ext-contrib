@@ -73,6 +73,33 @@ def test_the_probe_ships_beside_the_leaf():
     assert 'id = "claude-get-usage"' in quota_module.read_text(encoding="utf-8")
 
 
+def test_external_cli_pin_and_minimum_are_distinct():
+    """New installs use the canaried CLI; older compatible installs remain valid."""
+    plugin = _yaml(_FOLDER / "plugin.yaml")
+    program = plugin["external"][0]
+
+    assert program["minimum"] == "2.1.299"
+    assert program["install"]["version"] == "2.1.356"
+    assert program["install"]["npm"] == "@anthropic-ai/claude-code"
+    assert "ext install-cli claude" in program["install_hint"]
+
+
+def test_quota_probe_preserves_auth_and_disables_only_optional_traffic():
+    """Usage reading keeps its own login and does not opt out of inference."""
+    command = _yaml(_LEAF)["quota"]["local"]["argv"][2]
+
+    assert command.startswith(
+        "unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL"
+    )
+    assert "CLAUDE_CONFIG_DIR=" in command
+    assert "get_usage" in command
+    assert "DISABLE_TELEMETRY" not in command
+    assert "DISABLE_AUTOUPDATER" not in command
+    # The quota command's existing unset list is unchanged; no broad
+    # nonessential-traffic opt-out is added to it.
+    assert "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" in command
+
+
 def test_the_manifest_and_project_versions_agree():
     plugin = _yaml(_FOLDER / "plugin.yaml")
     text = (_FOLDER / "pyproject.toml").read_text(encoding="utf-8")
