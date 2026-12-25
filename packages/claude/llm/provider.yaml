@@ -30,8 +30,9 @@
 # model's minimum cacheable length, so a small prompt reports zero either way.)
 #
 # The CLI's own tool set is off (`--tools ""`), session persistence is off,
-# and one turn is one process.  A gateway deployment should cap concurrency
-# per lane: each turn costs roughly 250 MB.
+# and one turn is one process.  Admission starts with a conservative 256 MB
+# estimate, then shares a CPU/memory-aware target across this transport's
+# providers.  Set `elastic: false` and `processes: 1` for the legacy fixed cap.
 #
 # The CLI runs under the gateway's deterministic environment: memory, CLAUDE.md,
 # file mentions, native compaction and titles are off; its own refusal fallback
@@ -220,8 +221,9 @@ hint_msg:
     removes ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL, the model overrides and the
     cloud backend selectors from the lane's environment, so a gateway process
     that exports them still uses the stored subscription rather than API
-    billing or another provider. Each request starts one `claude` process
-    (about 250 MB), so cap concurrency per lane. Images, thinking blocks and
+    billing or another provider. Each request starts one `claude` process.
+    Elastic admission shares a CPU/memory-aware budget across providers on one
+    transport; explicit process caps remain available. Images, thinking blocks and
     client tools work: the tool definitions travel on the relay's rewrite and
     the CLI reports the model's call back unchanged. A provider entry may set
     transport_options.upstream to send the request through an organization
@@ -235,7 +237,8 @@ hint_msg:
     `--console` 则按 API 计费登录。本 shim 会从通道环境中移除
     ANTHROPIC_API_KEY、ANTHROPIC_BASE_URL、模型覆盖项以及云后端选择项，
     因此即使网关进程导出了这些变量，仍会使用已保存的订阅，而不是 API 计费或其他供应商。
-    每个请求启动一个 `claude` 进程（约 250 MB），请按通道限制并发。
+    每个请求启动一个 `claude` 进程。弹性准入在单个 transport 的 provider 之间共享
+    CPU/内存预算；也可设置显式进程上限。
     图片、思考块与客户端工具均可用：工具定义由 relay 改写写入请求体，
     CLI 会原样返回模型的工具调用。provider 条目可设置 transport_options.upstream，
     让请求经过组织网关而不是 Anthropic 的 API。
