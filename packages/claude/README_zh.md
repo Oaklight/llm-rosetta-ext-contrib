@@ -63,13 +63,46 @@ shim 在每个选项的默认值旁记录了其说明:
 | `args` | 额外的 CLI 参数;shim 会加载该 lane 自己的 `--setting-sources user`。 |
 | `env`, `env_unset` | 环境变量的覆盖与移除。shim 会移除网关进程的 Anthropic 计费变量。 |
 | `upstream` | 让该轮经由组织网关而不是 Anthropic 的 API 发送。 |
-| `processes` | 可同时运行的轮次数(默认 1;每个约占 ~250 MB)。 |
-| `max_pending` | 本 provider 上可等待进程槽位的轮次数(默认 8;`0` 表示立即拒绝)。 |
+| `elastic` | 按共享 CPU/内存自动调整准入(默认 `true`)。设为 `false` 可恢复固定上限。 |
+| `processes` | 可选的单 provider 进程硬上限。`null`(默认)只受共享弹性目标限制;数值始终是硬上限。`elastic: false` 时,`null` 表示 1。 |
+| `max_pending` | 本 provider 上可等待进程或同一会话槽位的轮次数(默认 8;`0` 表示立即拒绝)。 |
 | `global_max_pending` | 本 transport 上所有 provider 的等待轮次硬上限(默认 64;`0` 表示关闭)。 |
-| `global_processes` | 本 transport 上所有 provider 的进程硬上限,取最小正值(`0` 为默认,仅保留单 provider 上限)。 |
-| `queue_timeout` | 轮次等待槽位的秒数(默认 10),并始终截断到请求剩余预算。饱和时返回带 `Retry-After` 的 503,而非上游错误。 |
+| `global_processes` | 可选的跨 provider 进程硬上限,取最小正值(`0` 为默认,除弹性目标外不增加固定上限)。 |
+| `queue_timeout` | 可选的固定队列等待秒数。`null`(默认)使用宿主 deadline、调用方取消和断线轮询,不再使用任意的 10 秒默认。本地饱和返回 503 `local_capacity` 和 `Retry-After`。 |
 | `fallbacks` | 当请求的模型拒绝时,API 可改用其作答的模型 id(Anthropic 的 server-side-fallback beta)。默认为空。 |
 | `system_prompt` | `system_reminder`(默认)保留 CLI 的提示词,并把宿主的系统文本作为 `<system-reminder>` 放到第一个用户轮次之前;`default_system` 通过 `--append-system-prompt-file` 把它追加在 CLI 的提示词之后。没有任何模式会替换 CLI 的提示词,且 CLI 的 stdin 无法重放 system 角色。 |
+
+## 弹性准入与验证
+
+自动模式在本 `ClaudeCliTransport` 实例的所有 provider 之间共用一个进程预算。
+控制器读取最近的有限 cgroup v2 CPU 配额、同一层级的内存上限与当前用量、PSI
+压力和宿主回退值。不同的网关进程或独立构造的 transport 不共享此预算;需要主机级
+保证时,必须由操作员设置外部 cgroup 或其他监督器。
+
+控制器从 1 个进程和保守的 256 MiB 估计开始,使用活动轮次的进程树 RSS 高水位,
+空闲时缓慢降低估计。队列有压力时,每 2 秒最多增加 1 个进程;高压力时减半,中
+间频段保持不变。降低目标不会终止活动请求。显式 `processes`、
+`global_processes`、构造器/环境变量上限和 `elastic: false` 仍是操作员覆盖。
+
+有界队列保持各 provider 内的 FIFO,并在共享目标下轮转可准入的 provider。相同
+派生会话 ID 的轮次按 provider 串行,不同会话可并发。本 lane 仍为每轮启动全新
+CLI 进程并使用 `--no-session-persistence`,没有引入可复用的进程池;稳定会话 ID
+继续提供缓存亲和性。
+
+上游 429/503/529 及其退避仍走网关现有的上游拒绝路径,不会降低本地资源目标,
+也不会被改标为 `local_capacity`。
+
+2026-12-24 验证:
+
+- 295 个 package 测试通过,覆盖模拟 cgroup v2、AIMD/滞回、队列公平性、取消、
+  deadline、多 provider、同会话串行、固定覆盖和清理。
+- loopback mock upstream 同时观察到两个不同会话在飞;上游 429 仍为
+  `rate_limit_error`,且未改变本地目标。
+- 真实 CLI 2.1.352 启动探测:两个隔离空profile进程在无输入帧、无模型调用的情况下
+  存活 4 秒,RSS 为 117,528 kB 和 117,328 kB(平均 114.68 MiB)。这只是启动
+  RSS,不是推理峰值内存或 PSS;共享页可能使 RSS 高估独占增量内存。
+- `lambda10` 未验证:当前 shell 没有 `smctl`,也未配置 SSH alias。未创建或使用
+  凭据,也未发起真实模型请求。
 
 ## 不允许 CLI 添加的内容
 

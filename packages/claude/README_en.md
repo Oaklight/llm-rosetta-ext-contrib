@@ -75,13 +75,59 @@ may override any key. The shim documents each option beside its default:
 | `args` | Extra CLI arguments; the shim loads the lane's own `--setting-sources user`. |
 | `env`, `env_unset` | Environment overrides and removals. The shim removes the gateway process's Anthropic billing variables. |
 | `upstream` | Send the turn through an organization gateway instead of Anthropic's API. |
-| `processes` | Turns that may run at once (default 1; each costs ~250 MB). |
-| `max_pending` | Turns that may wait for a process slot on this provider (default 8; `0` refuses immediately). |
+| `elastic` | Automatic shared CPU/memory admission (default `true`). Set `false` to restore fixed-cap behavior. |
+| `processes` | Optional hard per-provider process cap. `null` (the default) leaves the shared elastic target; a number is always a hard cap. With `elastic: false`, `null` means 1. |
+| `max_pending` | Turns that may wait for a process or same-conversation slot on this provider (default 8; `0` refuses immediately). |
 | `global_max_pending` | Hard ceiling on waiting turns across every provider on this transport (default 64; `0` disables). |
-| `global_processes` | Hard process cap across every provider on this transport; the strictest positive value wins (`0`, the default, leaves only the per-provider cap). |
-| `queue_timeout` | Seconds a turn may wait for a slot (default 10), always clipped to the request's remaining budget. A saturated lane answers 503 with `Retry-After`, not an upstream error. |
+| `global_processes` | Optional hard process cap across every provider on this transport; the strictest positive value wins (`0`, the default, adds no fixed cap beyond the elastic target). |
+| `queue_timeout` | Optional fixed queue wait in seconds. `null` (the default) uses the host deadline, caller cancellation, and disconnect polling instead of an arbitrary 10-second timeout. A saturated lane answers 503 `local_capacity` with `Retry-After`. |
 | `fallbacks` | Model ids the API may answer from when the requested model refuses (Anthropic's server-side-fallback beta). Empty by default. |
 | `system_prompt` | `system_reminder` (default) keeps the CLI's prompt and prepends the host's system text to the first user turn as a `<system-reminder>`; `default_system` appends it after the CLI's prompt with `--append-system-prompt-file`. No mode replaces the CLI's prompt, and the CLI's stdin cannot replay a system role. |
+
+## Elastic admission and verification
+
+Automatic mode keeps one process budget across all providers on one
+`ClaudeCliTransport` instance. It reads the nearest finite cgroup v2 CPU quota
+and memory limit, current usage at that same level, PSI pressure, and host
+fallbacks. Separate gateway processes and separately constructed transports do
+not share this budget; an operator needing a host-wide guarantee must set an
+external cgroup limit or another supervisor.
+
+The controller starts at one process and a conservative 256 MiB estimate. It
+uses process-tree RSS high-water samples during active turns, decays that
+estimate while idle, allows at most one additional process per two-second
+sample under queue pressure, halves the target at high pressure, and holds in
+the middle band. Lowering the target never kills active requests. Explicit
+`processes`, `global_processes`, constructor/environment caps, and
+`elastic: false` remain operator overrides.
+
+The bounded queue preserves per-provider FIFO order and round-robins eligible
+providers under the shared target. Turns with the same derived conversation ID
+serialize per provider; different conversations can run concurrently. This
+lane still starts one fresh CLI process per turn with
+`--no-session-persistence`; it does not introduce a reusable process pool.
+Stable session IDs continue to provide cache affinity.
+
+Upstream 429/503/529 responses and their backoff remain on the gateway's
+existing upstream refusal path. They do not reduce the local resource target
+or get relabeled as `local_capacity`.
+
+Verification on 2026-12-24:
+
+- 295 package tests passed, covering simulated cgroup v2 trees, AIMD and
+  hysteresis, queue fairness, cancellation, deadlines, multiple providers,
+  same-session serialization, fixed overrides, and cleanup.
+- A loopback mock upstream observed two distinct conversations in flight at
+  once. An upstream 429 remained `rate_limit_error` and did not change the
+  local target.
+- Real CLI 2.1.352 startup probe: two isolated empty-profile processes stayed
+  alive for four seconds without input frames or model calls and measured
+  117,528 kB and 117,328 kB RSS (mean 114.68 MiB). This is startup RSS, not
+  peak inference memory or PSS; shared pages can make RSS overstate unique
+  incremental memory.
+- `lambda10` was not verified: `smctl` is unavailable in this shell and no
+  SSH alias is configured. No credentials were created or used, and no live
+  model request was made.
 
 ## What the CLI is not allowed to add
 

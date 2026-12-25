@@ -1,19 +1,13 @@
-"""Bounded admission for the ``claude_cli`` lane.
+"""Bounded, resource-aware admission for the ``claude_cli`` lane.
 
-A CLI turn holds one child process (about 250 MB) for its whole life, so the
-number of concurrent turns has to be bounded.  A plain
-:class:`asyncio.Semaphore` bounds the processes but leaves an unbounded queue
-in front of them: under a burst, hundreds of requests wait 60-300 s and are
-cancelled by their clients long before a slot reaches them.  This module keeps
-the process cap and adds the missing half: a bounded wait, a deadline, and a
-saturation signal that says the *local* lane is full.
+A CLI turn holds one child process for its whole life.  Fixed operator caps
+and an optional shared elastic target bound those processes together.  The
+queue is bounded, cancellable and deadline-aware; a waiter is granted only
+when its provider, conversation and shared process budget all have room.
 
-Two limits apply at once: the provider's own ``processes`` cap and a hard
-global cap across every provider this transport serves.  A waiter is queued
-once, in arrival order, and is granted only when both limits have room.  A
-waiter that is cancelled or times out is removed before a slot can be handed
-to it; a grant that raced a cancellation is released exactly once.  Nothing
-here waits on a lock that a cancelled task can leave held.
+Automatic capacity changes only future grants.  Existing children are never
+killed to make the active count fit a lower target.  Upstream throttling is
+not an input to this local resource controller.
 """
 
 from __future__ import annotations
@@ -25,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ._compat import SUPPORTS_LANE_ABANDONED, LaneAbandonedError, LaneSaturatedError
+from .resources import ResourceController
 
 
 class _ClientDisconnected(Exception):
@@ -38,9 +33,10 @@ SAMPLE_LIMIT = 256
 
 @dataclass(eq=False)
 class _Waiter:
-    """One queued turn, in arrival order."""
+    """One queued turn, in arrival order within its provider."""
 
     provider: str
+    session: str
     enqueued_at: float
     future: asyncio.Future[bool]
     granted: bool = False
@@ -50,11 +46,13 @@ class _Waiter:
 
 @dataclass
 class _ProviderGate:
-    """The live slots of one configured provider."""
+    """The live slots and conversation gates of one configured provider."""
 
-    limit: int
+    limit: int | None
     active: int = 0
     pending: int = 0
+    elastic: bool = False
+    session_active: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -85,24 +83,29 @@ class _Counters:
 
 
 class _Permit:
-    """One admitted turn's slot, returned exactly once."""
+    """One admitted turn's slots, returned exactly once."""
 
-    __slots__ = ("_admission", "_provider", "_released", "queue_wait_ms")
+    __slots__ = ("_admission", "_provider", "_released", "_session", "queue_wait_ms")
 
     def __init__(
-        self, admission: _Admission, provider: str, queue_wait_ms: float
+        self,
+        admission: _Admission,
+        provider: str,
+        queue_wait_ms: float,
+        session: str = "",
     ) -> None:
         self._admission = admission
         self._provider = provider
+        self._session = session
         self._released = False
         self.queue_wait_ms = queue_wait_ms
 
     def release(self) -> None:
-        """Return the slot; a second call is a no-op."""
+        """Return the slots; a second call is a no-op."""
         if self._released:
             return
         self._released = True
-        self._admission._release(self._provider)
+        self._admission._release(self._provider, self._session)
 
 
 def _distribution(values: Any) -> dict[str, Any]:
@@ -129,13 +132,18 @@ def _distribution(values: Any) -> dict[str, Any]:
 class _Admission:
     """Process slots and bounded waiting for one transport instance."""
 
-    def __init__(self) -> None:
+    def __init__(self, resources: ResourceController | None = None) -> None:
         self._providers: dict[str, _ProviderGate] = {}
+        self._provider_order: list[str] = []
         self._global_limits: dict[str, int] = {}
         self._global_limit = 0
         self._global_active = 0
         self._pending_total = 0
         self._waiters: deque[_Waiter] = deque()
+        self._last_granted_provider: str | None = None
+        self._resources = resources
+        self._resource_enabled = False
+        self._resource_limit = 1
         self.counters = _Counters()
 
     # -- configuration ---------------------------------------------------
@@ -144,28 +152,90 @@ class _Admission:
         self,
         provider: str,
         *,
-        limit: int,
+        limit: int | None,
         global_limit: int,
+        elastic: bool = True,
     ) -> None:
-        """Apply the provider's current limits and wake anyone who now fits."""
+        """Apply current limits and wake anyone who now fits.
+
+        ``limit=None`` means no separate provider cap.  The shared elastic
+        target still applies when this transport has resource monitoring.
+        """
         gate = self._providers.get(provider)
         if gate is None:
-            gate = _ProviderGate(limit=limit)
+            gate = _ProviderGate(limit=limit, elastic=elastic)
             self._providers[provider] = gate
+            self._provider_order.append(provider)
         else:
             gate.limit = limit
+            gate.elastic = elastic
+        self._resource_enabled = self._resources is not None and any(
+            candidate.elastic for candidate in self._providers.values()
+        )
         if global_limit > 0:
             self._global_limits[provider] = global_limit
         else:
             self._global_limits.pop(provider, None)
         positive = [value for value in self._global_limits.values() if value > 0]
         self._global_limit = min(positive) if positive else 0
+        if self._resource_enabled and self._resources is not None:
+            self._resource_limit = self._resources.limit(
+                queue_pressure=bool(self._waiters)
+            )
         self._drain()
+
+    def sample_resources(self) -> int | None:
+        """Return a newly sampled target without mutating queue state.
+
+        This method may run in a worker thread.  The event loop applies the
+        returned target through :meth:`apply_resource_limit`.
+        """
+        if not self._resource_enabled or self._resources is None:
+            return None
+        return self._resources.limit(queue_pressure=bool(self._waiters))
+
+    def apply_resource_limit(self, limit: int | None) -> None:
+        """Apply a sampled target on the event loop and wake eligible waiters."""
+        if limit is None or not self._resource_enabled:
+            return
+        previous = self._resource_limit
+        self._resource_limit = max(0, limit)
+        if self._resource_limit != previous:
+            self._drain()
+
+    def refresh_resources(self) -> None:
+        """Sample and apply on the current event loop (tests and embedders)."""
+        self.apply_resource_limit(self.sample_resources())
 
     # -- admission -------------------------------------------------------
 
+    def _effective_global_limit(self) -> int:
+        limits = [self._global_limit] if self._global_limit > 0 else []
+        if self._resource_enabled:
+            if self._resource_limit == 0:
+                return 0
+            limits.append(self._resource_limit)
+        return min(limits) if limits else 0
+
     def _has_global_room(self) -> bool:
-        return self._global_limit <= 0 or self._global_active < self._global_limit
+        if self._global_limit > 0 and self._global_active >= self._global_limit:
+            return False
+        return not self._resource_enabled or self._global_active < self._resource_limit
+
+    @staticmethod
+    def _has_provider_room(gate: _ProviderGate, session: str) -> bool:
+        if gate.limit is not None and gate.active >= gate.limit:
+            return False
+        return not session or gate.session_active.get(session, 0) == 0
+
+    def _take(self, provider: str, session: str) -> None:
+        gate = self._providers[provider]
+        gate.active += 1
+        if session:
+            gate.session_active[session] = gate.session_active.get(session, 0) + 1
+        self._global_active += 1
+        self._last_granted_provider = provider
+        self.counters.admitted += 1
 
     def _abandonment_error(self, message: str) -> BaseException:
         """The exception appropriate to the installed host contract."""
@@ -183,26 +253,30 @@ class _Admission:
         self,
         provider: str,
         *,
-        limit: int,
+        limit: int | None,
         global_limit: int,
         max_pending: int,
         global_max_pending: int,
-        timeout: float,
+        timeout: float | None,
         deadline: float | None,
         is_disconnected: Any = None,
+        session: str = "",
+        elastic: bool = True,
     ) -> _Permit:
-        """Wait for a slot, bounded by *timeout* and the request *deadline*.
+        """Wait for process and conversation slots within the request budget.
 
         Args:
             provider: The configured provider entry asking for a slot.
-            limit: Its process cap.
-            global_limit: The transport-wide cap; ``0`` leaves it unbounded.
-            max_pending: The provider's waiting-room cap; ``0`` refuses
-                immediately when no slot is free.
+            limit: Its hard process cap; ``None`` leaves only shared capacity.
+            global_limit: The explicit transport-wide hard cap; zero disables it.
+            max_pending: The provider's waiting-room cap; zero refuses immediately.
             global_max_pending: The transport's waiting-room cap.
-            timeout: Seconds this turn may wait.
+            timeout: Optional fixed queue wait. ``None`` uses only *deadline*,
+                caller cancellation and disconnect polling.
             deadline: Monotonic time by which the request must have a slot.
             is_disconnected: Polled while queued; true abandons the wait.
+            session: Derived conversation id; equal ids serialize per provider.
+            elastic: Whether this provider participates in automatic capacity.
 
         Returns:
             The permit to hold until the child has stopped.
@@ -216,33 +290,50 @@ class _Admission:
         """
         if self._disconnected(is_disconnected):
             raise self._abandonment_error("client disconnected before admission")
-        self.configure(provider, limit=limit, global_limit=global_limit)
+        if limit is None and not elastic:
+            limit = 1
+        self.configure(
+            provider, limit=limit, global_limit=global_limit, elastic=elastic
+        )
+        if self._resource_enabled and self._resources is not None:
+            self._resource_limit = self._resources.limit(
+                queue_pressure=bool(self._waiters) or not self._has_global_room()
+            )
         gate = self._providers[provider]
         started = time.monotonic()
-        wait_s = max(0.0, float(timeout))
+        wait_s = float("inf") if timeout is None else max(0.0, float(timeout))
         if deadline is not None:
             wait_s = min(wait_s, max(0.0, deadline - started))
 
-        if gate.active < gate.limit and self._has_global_room():
-            gate.active += 1
-            self._global_active += 1
-            self.counters.admitted += 1
+        # A new arrival never bypasses an older waiter.  The drain below can
+        # still grant another provider immediately when that waiter is blocked.
+        if (
+            not self._waiters
+            and self._has_provider_room(gate, session)
+            and self._has_global_room()
+        ):
+            self._take(provider, session)
             self.counters.queue_wait_ms.append(0.0)
-            return _Permit(self, provider, 0.0)
+            return _Permit(self, provider, 0.0, session)
 
         if wait_s <= 0:
             self.counters.rejected += 1
-            raise self._saturated(provider, gate, scope="provider", timed_out=True)
+            raise self._saturated(
+                provider, gate, scope=self._full_scope(gate, session), timed_out=True
+            )
         if max_pending <= 0 or gate.pending >= max_pending:
             self.counters.rejected += 1
-            raise self._saturated(provider, gate, scope="provider")
+            raise self._saturated(provider, gate, scope=self._full_scope(gate, session))
         if global_max_pending > 0 and self._pending_total >= global_max_pending:
             self.counters.rejected += 1
             raise self._saturated(provider, gate, scope="global")
 
         loop = asyncio.get_running_loop()
         waiter = _Waiter(
-            provider=provider, enqueued_at=started, future=loop.create_future()
+            provider=provider,
+            session=session,
+            enqueued_at=started,
+            future=loop.create_future(),
         )
         wait_task = asyncio.ensure_future(waiter.future)
         self._waiters.append(waiter)
@@ -260,11 +351,9 @@ class _Admission:
                 raise self._abandonment_error("client disconnected after admission")
             return self._granted(waiter, started)
         try:
-            # The grant future is awaited as its own task so a caller
-            # cancellation is delivered exactly once, and a disconnect/expiry
-            # path can cancel the wait itself without leaving the future
-            # unresolved.  A grant that races either outcome is returned by
-            # ``_abandon`` instead of leaking the slot.
+            # The grant future is awaited as its own task so caller
+            # cancellation is delivered exactly once.  A grant racing either
+            # outcome is returned by ``_abandon`` instead of leaking a slot.
             expires = started + wait_s
             while not waiter.granted:
                 remaining = expires - time.monotonic()
@@ -301,16 +390,21 @@ class _Admission:
                 self._abandon(waiter)
                 raise self._abandonment_error("client disconnected after admission")
             return self._granted(waiter, started)
-        # The wait expired.  A grant that raced the timer is honoured; the
-        # caller asked for a slot and got one.
         self._abandon(waiter)
         self.counters.timed_out += 1
-        raise self._saturated(provider, gate, scope="provider", timed_out=True)
+        raise self._saturated(
+            provider, gate, scope=self._full_scope(gate, session), timed_out=True
+        )
 
     def _granted(self, waiter: _Waiter, started: float) -> _Permit:
         waited_ms = (time.monotonic() - started) * 1000
         self.counters.queue_wait_ms.append(waited_ms)
-        return _Permit(self, waiter.provider, waited_ms)
+        return _Permit(self, waiter.provider, waited_ms, waiter.session)
+
+    def _full_scope(self, gate: _ProviderGate, session: str = "") -> str:
+        if not self._has_provider_room(gate, session):
+            return "provider"
+        return "global" if not self._has_global_room() else "provider"
 
     def _saturated(
         self,
@@ -321,11 +415,11 @@ class _Admission:
         timed_out: bool = False,
     ) -> LaneSaturatedError:
         if scope == "global":
-            limit = self._global_limit
+            limit = self._effective_global_limit()
             active = self._global_active
             pending = self._pending_total
         else:
-            limit = gate.limit
+            limit = gate.limit if gate.limit is not None else self._resource_limit
             active = gate.active
             pending = gate.pending
         waited = "timed out waiting for" if timed_out else "cannot admit"
@@ -342,13 +436,7 @@ class _Admission:
         )
 
     def _abandon(self, waiter: _Waiter) -> None:
-        """Remove a waiter, returning a slot if the grant raced the timeout.
-
-        The grant and the waiter live on the same event loop, so a grant can
-        land between the caller's last ``granted`` check and this call.  The
-        slot is already counted active then; leaving it with a waiter that
-        will never run leaks it, so it goes straight back.
-        """
+        """Remove a waiter, returning a slot if the grant raced the timeout."""
         if waiter.cancelled:
             return
         waiter.cancelled = True
@@ -366,44 +454,71 @@ class _Admission:
             self._pending_total -= 1
 
     def _release_waiter(self, waiter: _Waiter) -> None:
-        """Release a granted waiter's slot exactly once."""
+        """Release a granted waiter's slots exactly once."""
         if waiter.released:
             return
         waiter.released = True
-        self._release(waiter.provider)
+        self._release(waiter.provider, waiter.session)
 
-    def _release(self, provider: str) -> None:
+    def _release(self, provider: str, session: str = "") -> None:
         """Return one active slot and grant every waiter that now fits."""
         gate = self._providers.get(provider)
         if gate is None:
             return
         if gate.active > 0:
             gate.active -= 1
+        if session and gate.session_active.get(session, 0) > 0:
+            remaining = gate.session_active[session] - 1
+            if remaining:
+                gate.session_active[session] = remaining
+            else:
+                gate.session_active.pop(session, None)
         if self._global_active > 0:
             self._global_active -= 1
         self.counters.released += 1
         self._drain()
 
-    def _drain(self) -> None:
-        """Grant every waiter that fits, preserving arrival order.
+    def _fair_waiters(self) -> list[_Waiter]:
+        """Interleave provider FIFOs, starting after the last granted provider."""
+        groups: dict[str, deque[_Waiter]] = {
+            provider: deque() for provider in self._provider_order
+        }
+        for waiter in self._waiters:
+            groups.setdefault(waiter.provider, deque()).append(waiter)
+        order = [provider for provider in self._provider_order if groups.get(provider)]
+        if self._last_granted_provider in order:
+            index = order.index(self._last_granted_provider)
+            order = order[index + 1 :] + order[: index + 1]
+        ordered: list[_Waiter] = []
+        while any(groups.get(provider) for provider in order):
+            for provider in order:
+                if groups.get(provider):
+                    ordered.append(groups[provider].popleft())
+        return ordered
 
-        The whole queue is scanned, not just its head: a waiter whose provider
-        is full must not block another provider's waiter behind it.
-        """
+    def _drain(self) -> None:
+        """Grant waiters without starving providers or reordering one provider."""
         if not self._waiters:
             return
-        kept: deque[_Waiter] = deque()
-        while self._waiters:
-            waiter = self._waiters.popleft()
+        ordered = (
+            self._fair_waiters() if self._resource_enabled else list(self._waiters)
+        )
+        kept: list[_Waiter] = []
+        blocked: set[str] = set()
+        for waiter in ordered:
             if waiter.cancelled:
                 continue
             gate = self._providers.get(waiter.provider)
             if gate is None:
                 continue
-            if gate.active < gate.limit and self._has_global_room():
-                gate.active += 1
-                self._global_active += 1
-                self.counters.admitted += 1
+            if waiter.provider in blocked:
+                kept.append(waiter)
+                continue
+            if (
+                self._has_provider_room(gate, waiter.session)
+                and self._has_global_room()
+            ):
+                self._take(waiter.provider, waiter.session)
                 if gate.pending > 0:
                     gate.pending -= 1
                 if self._pending_total > 0:
@@ -413,7 +528,10 @@ class _Admission:
                     waiter.future.set_result(True)
             else:
                 kept.append(waiter)
-        self._waiters = kept
+                # A blocked head retains its provider's FIFO.  Other providers
+                # remain eligible, so one busy conversation cannot stall them.
+                blocked.add(waiter.provider)
+        self._waiters = deque(kept)
 
     # -- observability ---------------------------------------------------
 
@@ -427,7 +545,7 @@ class _Admission:
         ]
         return {
             "global": {
-                "limit": self._global_limit,
+                "limit": self._effective_global_limit(),
                 "active": self._global_active,
                 "pending": self._pending_total,
                 "pending_oldest_ms": round(max(pending_ages), 2)
@@ -439,9 +557,15 @@ class _Admission:
                     "limit": gate.limit,
                     "active": gate.active,
                     "pending": gate.pending,
+                    "session_active": sum(gate.session_active.values()),
                 }
                 for name, gate in self._providers.items()
             },
+            "resources": (
+                self._resources.snapshot()
+                if self._resource_enabled and self._resources
+                else None
+            ),
             "counters": self.counters.snapshot(),
         }
 

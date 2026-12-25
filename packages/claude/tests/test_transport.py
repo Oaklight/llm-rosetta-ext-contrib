@@ -453,9 +453,12 @@ def _provider(
     global_processes: int | None = None,
     queue_timeout: float | None = None,
     system_prompt: str | None = None,
+    elastic: bool = False,
 ) -> FakeProvider:
-    """A keyless lane whose CLI is the fake one."""
-    options: dict[str, Any] = {"argv": list(argv)}
+    """A keyless lane whose CLI is the fake one; fixed cap unless requested."""
+    options: dict[str, Any] = {"argv": list(argv), "elastic": elastic}
+    if not elastic and processes is None:
+        options["processes"] = 1
     if env:
         options["env"] = env
     if unset:
@@ -599,6 +602,13 @@ def _turn() -> dict:
             },
         ],
     }
+
+
+def _other_turn() -> dict:
+    """A different opening, hence a different derived conversation id."""
+    body = _turn()
+    body["messages"][0]["content"] = "name a vegetable"
+    return body
 
 
 class TestFrames:
@@ -2380,7 +2390,7 @@ class TestTurn:
             transport.send_streaming(provider, "", _turn()), timeout=10
         )
         second = await asyncio.wait_for(
-            transport.send_streaming(provider, "", _turn()), timeout=10
+            transport.send_streaming(provider, "", _other_turn()), timeout=10
         )
         try:
             await _wait_for(
@@ -2684,7 +2694,9 @@ class TestTransportOptions:
     def test_no_options_means_the_defaults(self):
         assert parse_options(FakeProvider()) == ClaudeOptions()
         assert ClaudeOptions().max_pending == 8
-        assert ClaudeOptions().queue_timeout == 10.0
+        assert ClaudeOptions().queue_timeout is None
+        assert ClaudeOptions().elastic is True
+        assert ClaudeOptions().processes is None
 
     def test_every_option_is_read(self):
         provider = FakeProvider(
@@ -2694,6 +2706,7 @@ class TestTransportOptions:
                 "env": {"A": "1"},
                 "env_unset": ["ANTHROPIC_API_KEY"],
                 "upstream": "https://gw.example",
+                "elastic": False,
                 "processes": 3,
                 "max_pending": 7,
                 "global_max_pending": 9,
@@ -2710,6 +2723,7 @@ class TestTransportOptions:
             env={"A": "1"},
             env_unset=("ANTHROPIC_API_KEY",),
             upstream="https://gw.example",
+            elastic=False,
             processes=3,
             max_pending=7,
             global_max_pending=9,

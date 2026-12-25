@@ -68,6 +68,7 @@ from llm_rosetta.contracts.transport import (
 
 from ._compat import LaneSaturatedError, current_lane_request_context
 from .admission import TimingStats, _Admission, _Permit
+from .resources import ResourceController, process_start_ticks
 from .relay import Relay, RelayError
 
 
@@ -93,9 +94,10 @@ class ClaudeOptions:
         env: Environment overrides layered over the gateway's own.
         env_unset: Names removed from the inherited environment first.
         upstream: Where the relay forwards, or ``None`` for Anthropic's API.
-        processes: How many CLI processes the provider may run at once.  A
-            turn holds one process for its whole life (~250 MB); requests
-            beyond the cap wait instead of failing.
+        elastic: Whether local CPU and memory signals set a shared process
+            target.  ``False`` restores fixed-cap admission.
+        processes: Optional hard process cap for this provider.  ``None``
+            leaves only the shared target; a number always wins as a hard cap.
         max_pending: How many turns may wait for a process slot on this
             provider.  ``0`` refuses immediately when every slot is busy.
             The default is deliberately small: a long queue is the latency
@@ -108,8 +110,8 @@ class ClaudeOptions:
         global_processes: Hard cap on CLI processes across every provider
             this transport serves.  The strictest positive value configured
             on any provider wins; ``0`` leaves only the per-provider cap.
-        queue_timeout: Seconds a turn may wait for a slot.  The wait is always
-            clipped to the request's own remaining budget.
+        queue_timeout: Optional fixed seconds a turn may wait for a slot.
+            ``None`` uses the host deadline, cancellation and disconnect instead.
         fallbacks: Model ids the API may answer from when the requested model
             refuses (Anthropic's server-side fallback).  Empty leaves the
             request as the CLI built it.
@@ -125,11 +127,12 @@ class ClaudeOptions:
     env: dict[str, str] = field(default_factory=dict)
     env_unset: tuple[str, ...] = ()
     upstream: str | None = None
-    processes: int = 1
+    elastic: bool = True
+    processes: int | None = None
     max_pending: int = 8
     global_max_pending: int = 64
     global_processes: int = 0
-    queue_timeout: float = 10.0
+    queue_timeout: float | None = None
     fallbacks: tuple[str, ...] = ()
     system_prompt: str = "system_reminder"
 
@@ -163,6 +166,7 @@ def parse_options(provider_info: TransportProvider) -> ClaudeOptions:
         "env",
         "env_unset",
         "upstream",
+        "elastic",
         "processes",
         "max_pending",
         "global_max_pending",
@@ -228,10 +232,19 @@ def parse_options(provider_info: TransportProvider) -> ClaudeOptions:
             f"Provider '{name}': upstream must be a non-empty string, got {upstream!r}"
         )
 
-    processes = raw.get("processes", 1)
-    if not isinstance(processes, int) or isinstance(processes, bool) or processes < 1:
+    elastic = raw.get("elastic", True)
+    if not isinstance(elastic, bool):
         raise ClaudeOptionsError(
-            f"Provider '{name}': processes must be an integer >= 1, got {processes!r}"
+            f"Provider '{name}': elastic must be a boolean, got {elastic!r}"
+        )
+
+    processes = raw.get("processes")
+    if processes is not None and (
+        not isinstance(processes, int) or isinstance(processes, bool) or processes < 1
+    ):
+        raise ClaudeOptionsError(
+            f"Provider '{name}': processes must be an integer >= 1 or null, "
+            f"got {processes!r}"
         )
 
     max_pending = raw.get("max_pending", 8)
@@ -267,14 +280,14 @@ def parse_options(provider_info: TransportProvider) -> ClaudeOptions:
             f"got {global_processes!r}"
         )
 
-    queue_timeout = raw.get("queue_timeout", 10.0)
-    if (
+    queue_timeout = raw.get("queue_timeout")
+    if queue_timeout is not None and (
         not isinstance(queue_timeout, (int, float))
         or isinstance(queue_timeout, bool)
         or queue_timeout <= 0
     ):
         raise ClaudeOptionsError(
-            f"Provider '{name}': queue_timeout must be a number > 0, "
+            f"Provider '{name}': queue_timeout must be a number > 0 or null, "
             f"got {queue_timeout!r}"
         )
 
@@ -301,11 +314,12 @@ def parse_options(provider_info: TransportProvider) -> ClaudeOptions:
         env=dict(env or {}),
         env_unset=tuple(unset or ()),
         upstream=upstream,
+        elastic=elastic,
         processes=processes,
         max_pending=max_pending,
         global_max_pending=global_max_pending,
         global_processes=global_processes,
-        queue_timeout=float(queue_timeout),
+        queue_timeout=float(queue_timeout) if queue_timeout is not None else None,
         fallbacks=tuple(fallbacks or ()),
         system_prompt=system_prompt,
     )
@@ -1246,10 +1260,15 @@ class _CliProcess:
         workdir: str,
         relay: Relay | None = None,
         permit: _Permit | None = None,
+        resources: ResourceController | None = None,
     ) -> None:
         self.process = process
         self.workdir = workdir
         self.relay = relay
+        self._resources = resources
+        self._started_ticks = process_start_ticks(process.pid)
+        if resources is not None:
+            resources.register(process.pid, self._started_ticks)
         # The provider's process slot; released exactly once, when the turn
         # has fully stopped.  A caller that abandons the stream without
         # closing it keeps the slot, which is the same contract the HTTP
@@ -1321,6 +1340,8 @@ class _CliProcess:
             # Cleanup failure must not strand the process slot.  The stop task
             # remains cached for inspection/retry, but ownership is returned
             # exactly once even when relay/workdir cleanup raises.
+            if self._resources is not None:
+                self._resources.unregister(self.process.pid, self._started_ticks)
             self._release()
         if cancelled:
             raise asyncio.CancelledError
@@ -2204,10 +2225,12 @@ class ClaudeCliTransport(UpstreamTransport):
         queue_timeout: float | None = None,
     ) -> None:
         self._timeout = float(timeout)
-        # One admission controller for every lane this transport serves.  It
-        # owns the per-provider caps, the hard global cap, the bounded wait
-        # and the counters; the old per-provider semaphore had only the cap.
-        self._admission = _Admission()
+        # One admission controller and resource budget for every provider this
+        # transport instance serves.  Separate gateway processes do not share it.
+        self._resources = ResourceController()
+        self._admission = _Admission(self._resources)
+        self._resource_task: asyncio.Task[None] | None = None
+        self._resource_errors = 0
         self._timings = TimingStats()
         # A transport-level hard ceiling, for a deployment that must not let
         # a provider entry's reload remove it.  A provider's own
@@ -2217,6 +2240,7 @@ class ClaudeCliTransport(UpstreamTransport):
         self._hard_global_processes = max(
             0, int(global_processes or _env_int("CLAUDE_CLI_GLOBAL_PROCESSES", 0))
         )
+        self._resources.configure(hard_cap=self._hard_global_processes)
         self._hard_global_pending = max(
             0,
             int(global_max_pending or _env_int("CLAUDE_CLI_GLOBAL_MAX_PENDING", 0)),
@@ -2227,6 +2251,23 @@ class ClaudeCliTransport(UpstreamTransport):
             else _env_float("CLAUDE_CLI_QUEUE_TIMEOUT", None)
         )
 
+    def _ensure_resource_monitor(self) -> None:
+        """Start the one sampler that can wake waiters without new arrivals."""
+        if self._resource_task is None:
+            self._resource_task = asyncio.create_task(self._monitor_resources())
+
+    async def _monitor_resources(self) -> None:
+        while True:
+            await asyncio.sleep(self._resources.sample_seconds)
+            try:
+                limit = await asyncio.to_thread(self._admission.sample_resources)
+                self._admission.apply_resource_limit(limit)
+                self._resource_errors = 0
+            except (OSError, ValueError):
+                # Keep the last target and try again.  Cancellation and queue
+                # bugs are not hidden by this narrow transient-I/O handler.
+                self._resource_errors += 1
+
     def capacity_snapshot(self) -> dict[str, Any]:
         """In-memory capacity for the host's metrics (LaneCapacityReporter).
 
@@ -2234,6 +2275,7 @@ class ClaudeCliTransport(UpstreamTransport):
         stage latency distributions.  No request body or credential is read.
         """
         snapshot = self._admission.snapshot()
+        snapshot["resource_errors"] = self._resource_errors
         snapshot["stages"] = self._timings.snapshot()
         return snapshot
 
@@ -2334,7 +2376,12 @@ class ClaudeCliTransport(UpstreamTransport):
             return cast(_CliStream, _RejectedStream(str(exc)))
 
     async def close(self) -> None:
-        """Release transport resources.  Each turn owns its own process."""
+        """Stop the resource sampler.  Each turn still owns its own process."""
+        task, self._resource_task = self._resource_task, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
     async def _awaiting_sign_in(self, provider_info: CliProvider) -> str | None:
         """A sentence saying why the lane needs a human, or ``None``.
@@ -2540,6 +2587,10 @@ class ClaudeCliTransport(UpstreamTransport):
         except ClaudeOptionsError as exc:
             raise UpstreamConnectionError(str(exc)) from exc
         deadline, is_disconnected, _context = self._request_context()
+        system, frames = build_frames(body)
+        session_id = conversation_session_id(system, frames)
+        if options.elastic:
+            self._ensure_resource_monitor()
         global_limit = options.global_processes
         if self._hard_global_processes > 0:
             global_limit = (
@@ -2568,6 +2619,8 @@ class ClaudeCliTransport(UpstreamTransport):
             timeout=queue_timeout,
             deadline=deadline,
             is_disconnected=is_disconnected,
+            session=session_id,
+            elastic=options.elastic,
         )
         try:
             return await self._start_turn(
@@ -2577,6 +2630,9 @@ class ClaudeCliTransport(UpstreamTransport):
                 permit,
                 models=models,
                 deadline=deadline,
+                system=system,
+                frames=frames,
+                session_id=session_id,
             )
         except BaseException:
             permit.release()
@@ -2609,6 +2665,9 @@ class ClaudeCliTransport(UpstreamTransport):
         *,
         models: bool = False,
         deadline: float | None = None,
+        system: str = "",
+        frames: list[dict[str, Any]] | None = None,
+        session_id: str = "",
     ) -> _CliStream:
         """Start one CLI process and write the conversation to it."""
         started = time.monotonic()
@@ -2622,8 +2681,9 @@ class ClaudeCliTransport(UpstreamTransport):
                 timed_out=True,
             )
         spawn_started = time.monotonic()
-        system, frames = build_frames(body)
-        session_id = conversation_session_id(system, frames)
+        if frames is None:
+            system, frames = build_frames(body)
+            session_id = conversation_session_id(system, frames)
         workdir = tempfile.mkdtemp(prefix="llm-rosetta-claude-cli-")
         # The host prompt has two doors, and neither is the CLI's stdin system
         # role.  ``default_system`` appends it after the CLI's own prompt (the
@@ -2753,7 +2813,7 @@ class ClaudeCliTransport(UpstreamTransport):
             shutil.rmtree(workdir, ignore_errors=True)
             raise
         spawn_ms = (time.monotonic() - spawn_started) * 1000
-        cli = _CliProcess(process, workdir, relay, permit)
+        cli = _CliProcess(process, workdir, relay, permit, self._resources)
         stream = _CliStream(
             cli,
             str(body.get("model") or ""),
