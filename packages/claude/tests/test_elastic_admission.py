@@ -131,6 +131,27 @@ async def test_blocked_conversation_does_not_block_another_provider():
         second.release()
 
 
+async def test_blocked_session_does_not_block_another_session_on_same_provider():
+    resources = FakeResources(2)
+    admission = _Admission(resources)  # type: ignore[arg-type]
+    first = await _acquire(admission, "one", session="same")
+    blocked = asyncio.create_task(_acquire(admission, "one", session="same"))
+    await asyncio.sleep(0)
+    try:
+        other = await asyncio.wait_for(
+            _acquire(admission, "one", session="different"), 1
+        )
+        assert not blocked.done()
+        other.release()
+    finally:
+        blocked.cancel()
+        try:
+            await blocked
+        except asyncio.CancelledError:
+            pass
+        first.release()
+
+
 async def test_same_session_serializes_and_cancellation_releases_its_gate():
     resources = FakeResources(3)
     admission = _Admission(resources)  # type: ignore[arg-type]

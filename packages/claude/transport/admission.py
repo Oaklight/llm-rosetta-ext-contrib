@@ -504,14 +504,15 @@ class _Admission:
             self._fair_waiters() if self._resource_enabled else list(self._waiters)
         )
         kept: list[_Waiter] = []
-        blocked: set[str] = set()
+        blocked: set[tuple[str, str]] = set()
         for waiter in ordered:
             if waiter.cancelled:
                 continue
             gate = self._providers.get(waiter.provider)
             if gate is None:
                 continue
-            if waiter.provider in blocked:
+            key = (waiter.provider, waiter.session)
+            if key in blocked:
                 kept.append(waiter)
                 continue
             if (
@@ -528,9 +529,9 @@ class _Admission:
                     waiter.future.set_result(True)
             else:
                 kept.append(waiter)
-                # A blocked head retains its provider's FIFO.  Other providers
-                # remain eligible, so one busy conversation cannot stall them.
-                blocked.add(waiter.provider)
+                # Only later turns of this same conversation wait behind it.
+                # A different conversation or provider remains eligible.
+                blocked.add(key)
         self._waiters = deque(kept)
 
     # -- observability ---------------------------------------------------

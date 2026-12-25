@@ -64,6 +64,9 @@ async def test_public_transport_serializes_session_and_tracks_child_lifecycle(
         other = await asyncio.wait_for(
             transport.send_streaming(provider, "", _other_turn()), 2
         )
+        # Process creation does not mean the fake script has executed its first
+        # log write, especially on Python 3.10.  Wait for both actual boots.
+        await _wait_for(lambda: len([e for e in _log(log) if e["kind"] == "boot"]) == 2)
         await asyncio.sleep(0.05)
         assert not same.done()
         snapshot = transport.capacity_snapshot()
