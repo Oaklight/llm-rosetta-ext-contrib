@@ -125,9 +125,21 @@ Verification on 2026-12-24:
   117,528 kB and 117,328 kB RSS (mean 114.68 MiB). This is startup RSS, not
   peak inference memory or PSS; shared pages can make RSS overstate unique
   incremental memory.
-- `lambda10` was not verified: `smctl` is unavailable in this shell and no
-  SSH alias is configured. No credentials were created or used, and no live
-  model request was made.
+- `lambda10` was not verified on 2026-12-24: `smctl` was unavailable and no
+  SSH alias was configured.
+
+Verification on 2026-12-25 (tempest):
+
+- 296 package tests passed on Python 3.10.22 and 3.14.10; 46 repository tests
+  passed on Python 3.10. `ext check`, wheel loading, layout/README checks, and
+  an isolated index install of 0.6.5 passed.
+- SSH access to `lambda10` succeeded. The real `read_resources()` probe returned
+  `affinity+meminfo` (48 CPUs, a 270,084,771,840-byte memory limit, and zero
+  CPU/memory pressure). The session cgroup exposed no finite `cpu.max` or
+  `memory.max`, so cgroup-quota admission was not exercised there.
+- No credentials were created or used, no production configuration was changed,
+  and no live model request was made. Live inference and finite-cgroup
+  deployment validation remain pending.
 
 ## What the CLI is not allowed to add
 

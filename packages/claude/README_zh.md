@@ -101,8 +101,19 @@ CLI 进程并使用 `--no-session-persistence`,没有引入可复用的进程池
 - 真实 CLI 2.1.352 启动探测:两个隔离空profile进程在无输入帧、无模型调用的情况下
   存活 4 秒,RSS 为 117,528 kB 和 117,328 kB(平均 114.68 MiB)。这只是启动
   RSS,不是推理峰值内存或 PSS;共享页可能使 RSS 高估独占增量内存。
-- `lambda10` 未验证:当前 shell 没有 `smctl`,也未配置 SSH alias。未创建或使用
-  凭据,也未发起真实模型请求。
+- `lambda10` 在 2026-12-24 未验证:当时没有 `smctl`,也未配置 SSH alias。
+
+2026-12-25 验证(tempest):
+
+- Python 3.10.22 和 3.14.10 上均有 296 个 package 测试通过;Python 3.10 上
+  46 个仓库测试通过。`ext check`、wheel 加载、layout/README 检查及 0.6.5
+  隔离 index 安装均通过。
+- SSH 访问 `lambda10` 成功。真实 `read_resources()` 探测返回
+  `affinity+meminfo`(48 CPUs、内存限制 270,084,771,840 字节、CPU/内存压力均为 0)。
+  会话 cgroup 未暴露有限的 `cpu.max` 或 `memory.max`,因此未在那里验证
+  cgroup 配额准入。
+- 未创建或使用凭据,未修改生产配置,也未发起真实模型请求。真实推理和有限
+  cgroup 部署验证仍待完成。
 
 ## 不允许 CLI 添加的内容
 
