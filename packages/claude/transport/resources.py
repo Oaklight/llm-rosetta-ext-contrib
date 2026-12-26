@@ -92,7 +92,11 @@ def _cpu_stats(path: Path) -> tuple[float | None, float | None]:
             if len(line.split(None, 1)) == 2
         )
         usage = float(rows["usage_usec"]) / 1_000_000
-        throttled = float(rows["throttled_usec"]) / 1_000_000
+        # A cgroup without a delegated CPU quota controller has no
+        # throttled_usec row.  It cannot throttle here, so report zero
+        # instead of discarding the scope and walking up to an unrelated
+        # ancestor's CPU usage.
+        throttled = float(rows.get("throttled_usec", 0)) / 1_000_000
     except (OSError, KeyError, ValueError):
         return None, None
     return usage, throttled
