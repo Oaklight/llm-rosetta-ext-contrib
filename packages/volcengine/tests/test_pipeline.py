@@ -51,8 +51,8 @@ def test_volcengine_resolves_to_openai_chat_converter():
     assert isinstance(converter, get_converter_class("llm", "chat_completions"))
 
 
-def test_ark_lane_drops_and_reports_web_search():
-    """A request against the undeclared lane loses the tool loudly.
+def test_ark_lane_keeps_and_emits_web_search():
+    """The lane declares web_search, so a cross-format request keeps it.
 
     Source and target must differ: a same-format conversion keeps its own
     native declarations untouched, which would hide the gate.
@@ -68,8 +68,8 @@ def test_ark_lane_drops_and_reports_web_search():
             "tools": [{"type": "web_search_20250305", "name": "web_search"}],
         }
     )
-    assert not any("web_search" in str(t) for t in body.get("tools") or [])
-    assert any("web_search" in warning for warning in pipe.warnings)
+    assert body.get("tools") == [{"type": "web_search"}]
+    assert pipe.warnings == []
 
 
 def _namespace_request(**extra):

@@ -69,16 +69,19 @@ def test_volcengine_keeps_store_and_gains_prefix(_registered):
     assert shim.preserve_fields == ()
 
 
-def test_volcengine_declares_no_intrinsic_tools(_registered):
-    """The ARK account gate, not the wire shape, decides this one.
+def test_volcengine_declares_web_search(_registered):
+    """The lane runs web_search on account-activated models.
 
-    Measured live 2026-10-23: the declaration is accepted, but a request that
-    invokes the tool answers 404 ``ToolNotOpen`` until web search is activated
-    on the account.
+    Measured live 2026-12-26 against ark.cn-beijing.volces.com/api/v3/responses:
+    the declaration returns a real ``web_search_call`` on the opened models,
+    while ``code_interpreter`` and ``image_generation`` answer 400 unknown
+    tool type.  Models/capabilities not opened on the account answer 404
+    ``ModelNotOpen`` (the earlier 2026-10-23 account gate), so the declaration
+    documents that an unopened account simply cannot invoke it.
     """
     shim = get_shim("volcengine--open_responses")
     assert shim is not None
-    assert set(shim.tools.intrinsic_tools) == set()
+    assert shim.tools.intrinsic_tools == ("web_search",)
 
 
 def test_the_open_responses_lane_carries_tool_groups(_registered):
