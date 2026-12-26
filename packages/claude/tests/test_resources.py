@@ -96,6 +96,65 @@ def test_nearest_finite_cgroup_quota_and_usage_come_from_one_level(tmp_path):
     assert snap.source == "cgroupv2+cgroupv2"
 
 
+def test_cpu_stat_without_throttled_usec_reports_zero_throttling(tmp_path):
+    root, proc, meminfo = _cgroup_tree(tmp_path)
+    _write(root / "child" / "cpu.max", "200000 100000\n")
+    _write(
+        root / "child" / "cpu.stat",
+        "usage_usec 3000000\nuser_usec 2000000\nsystem_usec 1000000\n",
+    )
+
+    snap = read_resources(root, proc=proc, meminfo=meminfo)
+
+    assert snap.cpus == 2.0
+    assert snap.cpu_usage == 3.0
+    assert snap.cpu_throttled == 0.0
+
+
+def test_quota_less_scope_without_throttled_usec_uses_nearest_scope(tmp_path):
+    root, proc, meminfo = _cgroup_tree(tmp_path, child="app.slice/scope")
+    # No cpu.max anywhere: the CPU quota controller is not delegated, so the
+    # scope's cpu.stat has usage_usec only while shared ancestors report CPU
+    # usage for unrelated same-UID work with throttling statistics.
+    _write(root / "app.slice" / "scope" / "cpu.stat", "usage_usec 2000000\n")
+    _write(
+        root / "app.slice" / "cpu.stat",
+        "usage_usec 50000000\nthrottled_usec 9000000\n",
+    )
+    _write(
+        root / "cpu.stat",
+        "usage_usec 1480000000\nthrottled_usec 100000000\n",
+    )
+
+    snap = read_resources(root, proc=proc, meminfo=meminfo)
+
+    assert snap.cpu_usage == 2.0
+    assert snap.cpu_throttled == 0.0
+    assert snap.source == "affinity+meminfo"
+
+
+def test_quota_less_scope_with_throttled_usec_keeps_its_own_values(tmp_path):
+    root, proc, meminfo = _cgroup_tree(tmp_path)
+    _write(root / "child" / "cpu.stat", "usage_usec 4000000\nthrottled_usec 250000\n")
+    _write(root / "cpu.stat", "usage_usec 9000000\nthrottled_usec 9000000\n")
+
+    snap = read_resources(root, proc=proc, meminfo=meminfo)
+
+    assert snap.cpu_usage == 4.0
+    assert snap.cpu_throttled == 0.25
+
+
+def test_missing_usage_usec_still_walks_to_an_ancestor(tmp_path):
+    root, proc, meminfo = _cgroup_tree(tmp_path)
+    _write(root / "child" / "cpu.stat", "throttled_usec 500000\n")
+    _write(root / "cpu.stat", "usage_usec 7000000\nthrottled_usec 1000000\n")
+
+    snap = read_resources(root, proc=proc, meminfo=meminfo)
+
+    assert snap.cpu_usage == 7.0
+    assert snap.cpu_throttled == 1.0
+
+
 def test_unlimited_child_does_not_hide_a_finite_parent(tmp_path):
     root, proc, meminfo = _cgroup_tree(tmp_path)
     _write(root / "cpu.max", "400000 100000\n")
