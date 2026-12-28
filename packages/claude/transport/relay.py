@@ -304,6 +304,7 @@ class Relay:
         self._fallbacks = tuple(fallbacks)
         self._token = secrets.token_urlsafe(18)
         self._server: asyncio.AbstractServer | None = None
+        self._handlers: set[asyncio.Task[None]] = set()
         self._port = 0
         self._admitted = 0
         self._retried_after_401 = False
@@ -333,7 +334,7 @@ class Relay:
 
     async def start(self) -> str:
         """Bind an ephemeral loopback port and start serving."""
-        self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
+        self._server = await asyncio.start_server(self._accept, "127.0.0.1", 0)
         sockets = self._server.sockets or ()
         if not sockets:
             await self.close()
@@ -346,6 +347,12 @@ class Relay:
         server, self._server = self._server, None
         if server is not None:
             server.close()
+        handlers = tuple(self._handlers)
+        for handler in handlers:
+            handler.cancel()
+        if handlers:
+            await asyncio.gather(*handlers, return_exceptions=True)
+        if server is not None:
             try:
                 await server.wait_closed()
             except Exception:  # noqa: BLE001 - closing must not raise
@@ -371,25 +378,40 @@ class Relay:
 
     # -- serving ------------------------------------------------------------
 
+    def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if self._server is None:
+            writer.close()
+            return
+        task = asyncio.create_task(self._handle(reader, writer))
+        self._handlers.add(task)
+        task.add_done_callback(self._handlers.discard)
+
     async def _handle(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
+        abort = True
         try:
             await asyncio.wait_for(
                 self._serve_one(reader, writer), timeout=self._timeout
             )
+            abort = False
         except (TimeoutError, asyncio.TimeoutError):
-            await _reply(writer, 504, b"relay timeout")
+            if not getattr(writer, "_relay_response_started", False):
+                await _reply(writer, 504, b"relay timeout")
         except (ConnectionError, OSError):
             pass
-        except RelayError as exc:
-            await _reply(writer, 502, str(exc).encode("utf-8"))
+        except (RelayError, asyncio.IncompleteReadError) as exc:
+            if not getattr(writer, "_relay_response_started", False):
+                await _reply(writer, 502, str(exc).encode("utf-8"))
         finally:
-            writer.close()
+            if abort:
+                writer.transport.abort()
+            else:
+                writer.close()
             try:
-                await writer.wait_closed()
-            except (ConnectionError, OSError):
-                pass
+                await asyncio.wait_for(writer.wait_closed(), timeout=self._timeout)
+            except (ConnectionError, OSError, asyncio.TimeoutError):
+                writer.transport.abort()
 
     async def _serve_one(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -443,6 +465,9 @@ class Relay:
         forwarded = self._forwarded_body(body)
         if self._fallbacks:
             headers = self._with_fallback_beta(headers)
+        # EOF on the request side also represents a valid TCP half-close.
+        # Detect abandonment through response write failures or the overall
+        # request timeout; Relay.close() cancels the handler directly.
         await self._forward(target[len(prefix) :], headers, forwarded, writer)
 
     def _with_fallbacks(self, body: bytes) -> bytes:
@@ -609,12 +634,15 @@ class Relay:
             raise RelayError(self._last_error) from exc
         try:
             await self._exchange(target, headers, body, up_reader, up_writer, writer)
+        except BaseException:
+            up_writer.transport.abort()
+            raise
         finally:
             up_writer.close()
             try:
-                await up_writer.wait_closed()
-            except (ConnectionError, OSError):
-                pass
+                await asyncio.wait_for(up_writer.wait_closed(), timeout=self._timeout)
+            except (ConnectionError, OSError, asyncio.TimeoutError):
+                up_writer.transport.abort()
 
     # -- catalogue ----------------------------------------------------------
 
@@ -752,9 +780,19 @@ class Relay:
         """
         if self._proxy is None:
             return await asyncio.open_connection(host, port, ssl=context)
-        sock = await asyncio.to_thread(
+        tunnel = asyncio.create_task(asyncio.to_thread(
             _open_tunnel, self._proxy, host, port, self._timeout
-        )
+        ))
+        try:
+            sock = await asyncio.shield(tunnel)
+        except asyncio.CancelledError:
+            def close_late(task: asyncio.Task) -> None:
+                try:
+                    task.result().close()
+                except BaseException:
+                    pass
+            tunnel.add_done_callback(close_late)
+            raise
         try:
             return await asyncio.open_connection(
                 sock=sock, ssl=context, server_hostname=host
@@ -821,6 +859,7 @@ class Relay:
                 if name.lower() == key:
                     out.append(f"{key}: {value}")
         out.append("connection: close")
+        writer._relay_response_started = True
         writer.write(("\r\n".join(out) + "\r\n\r\n").encode("latin-1"))
         await _copy_body(up_reader, writer, response_headers)
         await writer.drain()
@@ -958,7 +997,7 @@ async def _copy_body(
 async def _copy_chunked(
     reader: asyncio.StreamReader, writer: asyncio.StreamWriter
 ) -> None:
-    """Copy a chunked body chunk by chunk, trailers included."""
+    """Copy chunk framing unchanged, streaming each payload with backpressure."""
     while True:
         line = await reader.readline()
         if not line:
@@ -971,7 +1010,14 @@ async def _copy_chunked(
         if size == 0:
             await _copy_trailers(reader, writer)
             return
-        writer.write(await reader.readexactly(size))
+        remaining = size
+        while remaining > 0:
+            piece = await reader.read(min(_CHUNK, remaining))
+            if not piece:
+                return
+            writer.write(piece)
+            remaining -= len(piece)
+            await writer.drain()
         writer.write(await reader.readexactly(2))
         await writer.drain()
 
