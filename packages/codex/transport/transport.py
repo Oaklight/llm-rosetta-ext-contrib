@@ -13,15 +13,25 @@ only transport-specific work is:
 
 The static identity headers (``originator``, ``User-Agent``, ``version``,
 ``OpenAI-Beta``) live in ``llm/provider.yaml`` so an operator can see them.
-Only stdlib is used; HTTP is ``urllib`` on a worker thread.
+Only stdlib is used; HTTP is ``http.client`` on worker threads, over a small
+pool of kept-alive connections: a new request skips the TCP and TLS handshakes
+(about 0.2 s of the first-token wait from a cloud host) and reuses one loaded
+CA store.  A host that needs an HTTP proxy keeps the ``urllib`` path, which
+honours the proxy environment.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import http.client
 import json
+import socket
+import ssl
+import threading
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, AsyncIterator, Mapping
 
@@ -77,7 +87,185 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+#: Idle connections kept per ``(scheme, host, port)``, and how long one may sit
+#: idle before it is dropped (the server closes idle connections too, so a
+#: longer wait only buys a stale-connection retry).
+_POOL_MAX_IDLE = 4
+_POOL_IDLE_SECONDS = 30.0
+
+_ssl_lock = threading.Lock()
+_ssl_context: ssl.SSLContext | None = None
+
+
+def _shared_ssl_context() -> ssl.SSLContext:
+    """One default context for every connection: building it loads the CA store."""
+    global _ssl_context
+    with _ssl_lock:
+        if _ssl_context is None:
+            _ssl_context = ssl.create_default_context()
+        return _ssl_context
+
+
+class _ConnectionPool:
+    """A thread-safe pool of idle ``http.client`` connections."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._idle: dict[tuple, list[tuple[Any, float]]] = {}
+
+    def acquire(self, key: tuple, timeout: float) -> tuple[Any, bool]:
+        """Return ``(connection, reused)``; a fresh one connects on first use."""
+        now = time.monotonic()
+        with self._lock:
+            entries = self._idle.get(key, [])
+            while entries:
+                conn, since = entries.pop()
+                if now - since <= _POOL_IDLE_SECONDS:
+                    break
+                conn.close()
+            else:
+                conn = None
+        if conn is not None:
+            if conn.sock is not None:
+                conn.sock.settimeout(timeout)
+            conn.timeout = timeout
+            return conn, True
+        scheme, host, port = key
+        if scheme == "https":
+            conn = http.client.HTTPSConnection(
+                host, port, timeout=timeout, context=_shared_ssl_context()
+            )
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=timeout)
+        return conn, False
+
+    def release(self, key: tuple, conn: Any) -> None:
+        with self._lock:
+            entries = self._idle.setdefault(key, [])
+            entries.append((conn, time.monotonic()))
+            surplus = entries[:-_POOL_MAX_IDLE]
+            del entries[:-_POOL_MAX_IDLE]
+        for old, _ in surplus:
+            old.close()
+
+    def close_all(self) -> None:
+        with self._lock:
+            idle, self._idle = self._idle, {}
+        for entries in idle.values():
+            for conn, _ in entries:
+                conn.close()
+
+
+_POOL = _ConnectionPool()
+
+
+class _PooledResponse:
+    """An ``http.client`` response that hands its connection back when done.
+
+    The connection returns to the pool once the body has been read to its end
+    and the server did not ask to close; any other end (a partial read, an
+    abort, ``will_close``) closes it.
+    """
+
+    def __init__(self, resp: Any, conn: Any, key: tuple) -> None:
+        self._resp = resp
+        self._conn = conn
+        self._key = key
+        self._done = False
+        self.status = resp.status
+        self.headers = resp.headers
+
+    def _finish(self, *, reusable: bool) -> None:
+        if self._done:
+            return
+        self._done = True
+        if reusable and not self._resp.will_close:
+            _POOL.release(self._key, self._conn)
+        else:
+            self._conn.close()
+
+    def read(self, amt: int | None = None) -> bytes:
+        data = self._resp.read(amt) if amt is not None else self._resp.read()
+        if self._resp.isclosed():
+            self._finish(reusable=True)
+        return data
+
+    def __iter__(self):
+        for line in self._resp:
+            yield line
+        if self._resp.isclosed():
+            self._finish(reusable=True)
+
+    def close(self) -> None:
+        self._finish(reusable=self._resp.isclosed())
+
+    def abort(self) -> None:
+        """Close from another thread, waking a reader blocked on the socket."""
+        sock = getattr(self._conn, "sock", None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        self._finish(reusable=False)
+
+
+#: Failures of a *reused* connection before any response byte arrived: the
+#: server closed it while it sat idle, so the request is sent again once on a
+#: fresh connection.
+_STALE = (
+    http.client.RemoteDisconnected,
+    BrokenPipeError,
+    ConnectionResetError,
+    ConnectionAbortedError,
+)
+
+
+def _needs_proxy(host: str, scheme: str) -> bool:
+    proxies = urllib.request.getproxies()
+    return scheme in proxies and not urllib.request.proxy_bypass(host)
+
+
+def _open_pooled(req: urllib.request.Request, timeout: float):
+    parts = urllib.parse.urlsplit(req.full_url)
+    scheme = parts.scheme
+    port = parts.port or (443 if scheme == "https" else 80)
+    key = (scheme, parts.hostname or "", port)
+    target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    headers = dict(req.header_items())
+    for attempt in (0, 1):
+        conn, reused = _POOL.acquire(key, timeout)
+        try:
+            conn.request(req.get_method(), target, body=req.data, headers=headers)
+            resp = conn.getresponse()
+        except _STALE as exc:
+            conn.close()
+            if reused and attempt == 0:
+                continue
+            raise urllib.error.URLError(exc) from exc
+        except (OSError, http.client.HTTPException) as exc:
+            conn.close()
+            raise urllib.error.URLError(exc) from exc
+        except BaseException:
+            conn.close()
+            raise
+        wrapped = _PooledResponse(resp, conn, key)
+        if resp.status >= 300:
+            # urllib raised for every non-2xx (redirects were refused too), and
+            # the callers read the error body from the exception.
+            raise urllib.error.HTTPError(
+                req.full_url, resp.status, resp.reason, resp.headers, wrapped
+            )
+        return wrapped
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def _open(req: urllib.request.Request, timeout: float):
+    parts = urllib.parse.urlsplit(req.full_url)
+    if parts.scheme in ("http", "https") and not _needs_proxy(
+        parts.hostname or "", parts.scheme
+    ):
+        return _open_pooled(req, timeout)
     return urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout)
 
 
@@ -317,7 +505,7 @@ class CodexTransport(UpstreamTransport):
         return await asyncio.to_thread(self._probe_blocking, provider_info)
 
     async def close(self) -> None:
-        return None
+        await asyncio.to_thread(_POOL.close_all)
 
 
 def _iter_sse_events(raw: bytes):
@@ -357,7 +545,30 @@ class _BufferedStream(UpstreamStream):
         return None
 
 
+def _parse_sse_line(line: Any) -> dict[str, Any] | None:
+    if isinstance(line, bytes):
+        line = line.decode("utf-8", "replace")
+    line = line.strip()
+    if not line.startswith("data:"):
+        return None
+    payload = line[5:].strip()
+    if not payload or payload == "[DONE]":
+        return None
+    try:
+        event = json.loads(payload)
+    except ValueError:
+        return None
+    return event if isinstance(event, dict) else None
+
+
 class _SSEStream(UpstreamStream):
+    """Events from one reader thread, which parses off the event loop.
+
+    A thread hop per line (two lines per event) cost more than the event; the
+    reader thread blocks on the socket and hands each parsed event to the loop
+    with one ``call_soon_threadsafe``.
+    """
+
     def __init__(self, resp: Any, status: int) -> None:
         self.status_code = status
         self._resp = resp
@@ -366,33 +577,54 @@ class _SSEStream(UpstreamStream):
         raw = await asyncio.to_thread(_read_capped, self._resp, 1_000_000)
         return raw.decode("utf-8", "replace")
 
+    def _stop(self) -> None:
+        abort = getattr(self._resp, "abort", None)
+        try:
+            (abort or self._resp.close)()
+        except Exception:
+            pass
+
     def __aiter__(self) -> AsyncIterator[dict[str, Any]]:
         async def gen():
-            iterator = iter(self._resp)
-            while True:
-                line = await asyncio.to_thread(next, iterator, _SENTINEL)
-                if line is _SENTINEL:
-                    break
-                if isinstance(line, bytes):
-                    line = line.decode("utf-8", "replace")
-                line = line.strip()
-                if not line.startswith("data:"):
-                    continue
-                payload = line[5:].strip()
-                if not payload or payload == "[DONE]":
-                    continue
+            loop = asyncio.get_running_loop()
+            queue: asyncio.Queue = asyncio.Queue()
+            stopped = threading.Event()
+
+            def put(item: Any) -> None:
                 try:
-                    event = json.loads(payload)
-                except ValueError:
-                    continue
-                if isinstance(event, dict):
-                    yield event
-            self._resp.close()
+                    loop.call_soon_threadsafe(queue.put_nowait, item)
+                except RuntimeError:  # the loop is gone
+                    pass
+
+            def pump() -> None:
+                try:
+                    for line in self._resp:
+                        event = _parse_sse_line(line)
+                        if event is not None:
+                            put(event)
+                except BaseException as exc:  # noqa: BLE001 - handed to the consumer
+                    if not stopped.is_set():
+                        put(exc)
+                    return
+                put(_SENTINEL)
+
+            item: Any = None
+            threading.Thread(target=pump, name="codex-sse", daemon=True).start()
+            try:
+                while True:
+                    item = await queue.get()
+                    if item is _SENTINEL:
+                        break
+                    if isinstance(item, BaseException):
+                        raise item
+                    yield item
+                self._resp.close()
+            finally:
+                stopped.set()
+                if item is not _SENTINEL:
+                    self._stop()
 
         return gen()
 
     async def close(self) -> None:
-        try:
-            self._resp.close()
-        except Exception:
-            pass
+        self._stop()
