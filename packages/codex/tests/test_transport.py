@@ -270,3 +270,152 @@ def test_list_models_keeps_an_error_status_and_body(monkeypatch):
     assert result.status_code == 401
     assert result.body is None
     assert result.raw_content == b"denied"
+
+
+# -- connection pool and reader thread ------------------------------------
+
+
+import http.server  # noqa: E402
+import threading  # noqa: E402
+import urllib.request  # noqa: E402
+
+
+class _Server:
+    """A local HTTP/1.1 server that counts connections and can drop one."""
+
+    def __init__(self, events=3, drop_after_first=False):
+        outer = self
+        self.connections = 0
+        self.requests = 0
+        self.drop_after_first = drop_after_first
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self):
+                super().setup()
+                outer.connections += 1
+
+            def do_POST(self):
+                outer.requests += 1
+                self.rfile.read(int(self.headers.get("content-length", 0)))
+                if self.path == "/err":
+                    body = b'{"detail":"nope"}'
+                    self.send_response(400)
+                    self.send_header("content-length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                body = _sse_bytes([{"type": "e", "n": i} for i in range(events)])
+                self.send_response(200)
+                self.send_header("content-type", "text/event-stream")
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                if outer.drop_after_first and outer.requests == 1:
+                    self.close_connection = True
+                    self.connection.close()
+
+            def log_message(self, *a):
+                pass
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def _post(url, body=b"{}"):
+    return urllib.request.Request(url, data=body, method="POST", headers={})
+
+
+def test_connections_are_reused_across_requests(monkeypatch):
+    for var in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+        monkeypatch.delenv(var, raising=False)
+    server = _Server()
+    try:
+        for _ in range(3):
+            resp = transport_module._open(_post(server.url + "/r"), 5)
+            assert len(list(resp)) > 0
+            resp.close()
+        assert server.requests == 3
+        assert server.connections == 1
+    finally:
+        transport_module._POOL.close_all()
+        server.stop()
+
+
+def test_a_connection_the_server_closed_is_retried_once(monkeypatch):
+    for var in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+        monkeypatch.delenv(var, raising=False)
+    server = _Server(drop_after_first=True)
+    try:
+        for _ in range(2):
+            resp = transport_module._open(_post(server.url + "/r"), 5)
+            assert len(list(resp)) > 0
+            resp.close()
+        assert server.connections == 2
+    finally:
+        transport_module._POOL.close_all()
+        server.stop()
+
+
+def test_error_status_raises_with_a_readable_body(monkeypatch):
+    for var in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+        monkeypatch.delenv(var, raising=False)
+    server = _Server()
+    try:
+        t = CodexTransport()
+        stream = asyncio.run(
+            t.send_streaming(_Provider(), server.url + "/err", {"model": "m"})
+        )
+        assert stream.status_code == 400
+        assert b"nope" in stream._body
+    finally:
+        transport_module._POOL.close_all()
+        server.stop()
+
+
+def test_streaming_through_the_pool_yields_every_event(monkeypatch):
+    for var in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+        monkeypatch.delenv(var, raising=False)
+    server = _Server(events=50)
+    try:
+        t = CodexTransport()
+
+        async def collect():
+            stream = await t.send_streaming(
+                _Provider(), server.url + "/r", {"model": "m"}
+            )
+            return [e["n"] async for e in stream]
+
+        assert asyncio.run(collect()) == list(range(50))
+    finally:
+        transport_module._POOL.close_all()
+        server.stop()
+
+
+def test_abandoning_a_stream_does_not_return_its_connection(monkeypatch):
+    for var in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+        monkeypatch.delenv(var, raising=False)
+    server = _Server(events=50)
+    try:
+        t = CodexTransport()
+
+        async def first_only():
+            stream = await t.send_streaming(
+                _Provider(), server.url + "/r", {"model": "m"}
+            )
+            agen = stream.__aiter__()
+            await agen.__anext__()
+            await agen.aclose()
+            await stream.close()
+
+        asyncio.run(first_only())
+        assert not any(transport_module._POOL._idle.values())
+    finally:
+        transport_module._POOL.close_all()
+        server.stop()
