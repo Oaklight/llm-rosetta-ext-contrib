@@ -202,6 +202,10 @@ class _PooledResponse:
     def __iter__(self):
         for line in self._resp:
             yield line
+        # Line iteration reaches the end of the body without every Python
+        # version marking the response closed (3.10 does not); a plain read
+        # returns ``b""`` and closes it, so the connection can go back.
+        self._resp.read()
         if self._resp.isclosed():
             self._finish(reusable=True)
 
