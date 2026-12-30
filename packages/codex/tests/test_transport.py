@@ -286,7 +286,7 @@ import pytest  # noqa: E402
 class _Server:
     """A local HTTP/1.1 server that counts connections and can drop one."""
 
-    def __init__(self, events=3, drop_after_first=False):
+    def __init__(self, events=3, drop_after_first=False, hold=None):
         outer = self
         self.connections = 0
         self.requests = 0
@@ -314,6 +314,14 @@ class _Server:
                 self.send_header("content-type", "text/event-stream")
                 self.send_header("content-length", str(len(body)))
                 self.end_headers()
+                if hold is not None:
+                    # Send one event, then stall: the stream is still open
+                    # when the client gives up on it.
+                    cut = body.index(b"\n\n") + 2
+                    self.wfile.write(body[:cut])
+                    self.wfile.flush()
+                    hold.wait(5)
+                    return
                 self.wfile.write(body)
                 if outer.drop_after_first and outer.requests == 1:
                     self.close_connection = True
@@ -404,7 +412,8 @@ def test_streaming_through_the_pool_yields_every_event(monkeypatch):
 def test_abandoning_a_stream_does_not_return_its_connection(monkeypatch):
     for var in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
         monkeypatch.delenv(var, raising=False)
-    server = _Server(events=50)
+    hold = threading.Event()
+    server = _Server(events=50, hold=hold)
     try:
         t = CodexTransport()
 
@@ -420,6 +429,7 @@ def test_abandoning_a_stream_does_not_return_its_connection(monkeypatch):
         asyncio.run(first_only())
         assert not any(transport_module._POOL._idle.values())
     finally:
+        hold.set()
         transport_module._POOL.close_all()
         server.stop()
 
