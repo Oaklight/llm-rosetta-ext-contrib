@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from llm_rosetta.api import run_ext_check
+from llm_rosetta.contracts.transform import hoist_late_system_messages
 
 
 def test_folder_passes_ext_check():
@@ -34,3 +35,13 @@ def test_the_request_forces_store_false(register):  # noqa: F811
     apply = lambda body: [b for t in shim.post_ir_transforms for b in [t(body)]][-1]  # noqa: E731
     assert apply({"model": "m", "store": True})["store"] is False
     assert apply({"model": "m"})["store"] is False
+
+
+def test_system_items_leave_the_input(register):  # noqa: F811
+    from llm_rosetta.api import get_shim
+
+    register("codex")
+    shim = get_shim("codex--open_responses")
+    assert [repr(t) for t in shim.ir_transforms] == [
+        repr(t) for t in (hoist_late_system_messages(),)
+    ]
