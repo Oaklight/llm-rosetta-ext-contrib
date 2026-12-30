@@ -277,7 +277,10 @@ def test_list_models_keeps_an_error_status_and_body(monkeypatch):
 
 import http.server  # noqa: E402
 import threading  # noqa: E402
+import urllib.error  # noqa: E402
 import urllib.request  # noqa: E402
+
+import pytest  # noqa: E402
 
 
 class _Server:
@@ -419,3 +422,85 @@ def test_abandoning_a_stream_does_not_return_its_connection(monkeypatch):
     finally:
         transport_module._POOL.close_all()
         server.stop()
+
+
+# -- proxy environment ----------------------------------------------------
+
+
+def _set_proxy(monkeypatch, scheme, url):
+    for var in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "no_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv(f"{scheme}_proxy", url)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda host: False)
+
+
+def test_http_target_through_a_proxy_sends_the_full_url(monkeypatch):
+    seen = []
+
+    class Proxy(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            seen.append((self.path, self.headers.get("proxy-authorization")))
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            body = b"data: {}\n"
+            self.send_response(200)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    _set_proxy(
+        monkeypatch, "http", f"http://u%40x:pw@127.0.0.1:{httpd.server_address[1]}"
+    )
+    try:
+        resp = transport_module._open(_post("http://upstream.test/v1/r?a=1"), 5)
+        resp.read()
+        resp.close()
+        assert seen[0][0] == "http://upstream.test/v1/r?a=1"
+        expected = base64.b64encode(b"u@x:pw").decode()
+        assert seen[0][1] == f"Basic {expected}"
+    finally:
+        transport_module._POOL.close_all()
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_https_target_through_a_proxy_is_tunnelled_with_connect(monkeypatch):
+    seen = []
+
+    class Proxy(http.server.BaseHTTPRequestHandler):
+        def do_CONNECT(self):
+            seen.append((self.path, self.headers.get("proxy-authorization")))
+            self.send_error(502)
+
+        def log_message(self, *a):
+            pass
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    _set_proxy(monkeypatch, "https", f"http://u:pw@127.0.0.1:{httpd.server_address[1]}")
+    try:
+        with pytest.raises(urllib.error.URLError):
+            transport_module._open(_post("https://chatgpt.com/backend-api/codex"), 5)
+        expected = base64.b64encode(b"u:pw").decode()
+        assert seen == [("chatgpt.com:443", f"Basic {expected}")]
+    finally:
+        transport_module._POOL.close_all()
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_a_socks_proxy_is_left_to_urllib(monkeypatch):
+    _set_proxy(monkeypatch, "https", "socks5://127.0.0.1:1080")
+    assert transport_module._proxy_for("chatgpt.com", "https") is False
+
+
+def test_a_bypassed_host_connects_directly(monkeypatch):
+    _set_proxy(monkeypatch, "https", "http://127.0.0.1:3128")
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda host: True)
+    assert transport_module._proxy_for("chatgpt.com", "https") is None
