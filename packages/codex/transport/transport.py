@@ -16,8 +16,11 @@ The static identity headers (``originator``, ``User-Agent``, ``version``,
 Only stdlib is used; HTTP is ``http.client`` on worker threads, over a small
 pool of kept-alive connections: a new request skips the TCP and TLS handshakes
 (about 0.2 s of the first-token wait from a cloud host) and reuses one loaded
-CA store.  A host that needs an HTTP proxy keeps the ``urllib`` path, which
-honours the proxy environment.
+CA store.  The proxy environment (``http_proxy`` / ``https_proxy`` / ``no_proxy``)
+is honoured the way ``urllib`` does: an ``https`` target is tunnelled with
+CONNECT, an ``http`` target is sent the full URL.  Only an ``http://`` proxy is
+spoken to directly; a SOCKS or ``https://`` proxy URL still goes to ``urllib``,
+which reports it.
 """
 
 from __future__ import annotations
@@ -87,7 +90,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-#: Idle connections kept per ``(scheme, host, port)``, and how long one may sit
+#: Idle connections kept per ``(scheme, host, port, proxy)``, and how long one may sit
 #: idle before it is dropped (the server closes idle connections too, so a
 #: longer wait only buys a stale-connection retry).
 _POOL_MAX_IDLE = 4
@@ -130,13 +133,19 @@ class _ConnectionPool:
                 conn.sock.settimeout(timeout)
             conn.timeout = timeout
             return conn, True
-        scheme, host, port = key
+        scheme, host, port, proxy = key
+        if proxy is None:
+            origin, origin_port = host, port
+        else:
+            origin, origin_port = proxy[0], proxy[1]
         if scheme == "https":
             conn = http.client.HTTPSConnection(
-                host, port, timeout=timeout, context=_shared_ssl_context()
+                origin, origin_port, timeout=timeout, context=_shared_ssl_context()
             )
+            if proxy is not None:
+                conn.set_tunnel(host, port, headers=_proxy_headers(proxy))
         else:
-            conn = http.client.HTTPConnection(host, port, timeout=timeout)
+            conn = http.client.HTTPConnection(origin, origin_port, timeout=timeout)
         return conn, False
 
     def release(self, key: tuple, conn: Any) -> None:
@@ -221,18 +230,45 @@ _STALE = (
 )
 
 
-def _needs_proxy(host: str, scheme: str) -> bool:
-    proxies = urllib.request.getproxies()
-    return scheme in proxies and not urllib.request.proxy_bypass(host)
+def _proxy_headers(proxy: tuple) -> dict[str, str]:
+    return {"Proxy-Authorization": proxy[2]} if proxy[2] else {}
 
 
-def _open_pooled(req: urllib.request.Request, timeout: float):
+def _proxy_for(host: str, scheme: str):
+    """The ``(host, port, basic_auth)`` of the proxy the environment names.
+
+    Returns ``None`` for a direct connection, and ``False`` for a proxy this
+    transport does not speak (SOCKS, ``https://``), which ``urllib`` handles.
+    """
+    url = urllib.request.getproxies().get(scheme)
+    if not url or urllib.request.proxy_bypass(host):
+        return None
+    if "://" not in url:
+        url = "http://" + url
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "http" or not parts.hostname:
+        return False
+    auth = ""
+    if parts.username is not None:
+        user = urllib.parse.unquote(parts.username)
+        password = urllib.parse.unquote(parts.password or "")
+        token = base64.b64encode(f"{user}:{password}".encode()).decode()
+        auth = f"Basic {token}"
+    return (parts.hostname, parts.port or 80, auth)
+
+
+def _open_pooled(req: urllib.request.Request, timeout: float, proxy: Any = None):
     parts = urllib.parse.urlsplit(req.full_url)
     scheme = parts.scheme
     port = parts.port or (443 if scheme == "https" else 80)
-    key = (scheme, parts.hostname or "", port)
+    key = (scheme, parts.hostname or "", port, proxy)
     target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     headers = dict(req.header_items())
+    if proxy is not None and scheme == "http":
+        # A plain-HTTP proxy takes the full URL and the credential per request;
+        # an https target is tunnelled and the proxy never sees the request.
+        target = req.full_url
+        headers.update(_proxy_headers(proxy))
     for attempt in (0, 1):
         conn, reused = _POOL.acquire(key, timeout)
         try:
@@ -262,10 +298,10 @@ def _open_pooled(req: urllib.request.Request, timeout: float):
 
 def _open(req: urllib.request.Request, timeout: float):
     parts = urllib.parse.urlsplit(req.full_url)
-    if parts.scheme in ("http", "https") and not _needs_proxy(
-        parts.hostname or "", parts.scheme
-    ):
-        return _open_pooled(req, timeout)
+    if parts.scheme in ("http", "https"):
+        proxy = _proxy_for(parts.hostname or "", parts.scheme)
+        if proxy is not False:
+            return _open_pooled(req, timeout, proxy)
     return urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout)
 
 
