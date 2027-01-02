@@ -1,0 +1,24 @@
+# ChatGPT Web — the chatgpt.com web conversation backend.
+#
+# Unlike the ``chatgpt`` extension (Sign-in-with-ChatGPT OAuth against
+# api.openai.com) and the ``codex`` extension (the Codex plan backend), this
+# vendor talks to the ChatGPT web app's own endpoints
+# (``chatgpt.com/backend-api/conversation``).  That is where the web/mobile
+# "Instant" mode lives: Instant text chats do not count toward the shared
+# ChatGPT+Codex usage allowance (OpenAI Help Center, 2026-12).
+#
+# The lane authenticates with a chatgpt.com browser session cookie, exchanged
+# at ``/api/auth/session`` for the web access token (see ``auth.py``).  The
+# surface is undocumented and protected by browser checks; see README_en.md.
+group: chatgpt_web
+group_label: ChatGPT Web (instant)
+logo: https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/openai.svg
+
+connection:
+  # A chatgpt.com session cookie (or a web access token) is the *input* to
+  # auth.py (consumes_key = True); it is exchanged for the short-lived web
+  # token and never sent upstream as a static header.
+  api_key_env: CHATGPT_WEB_SESSION
+  # The web access token expires; auth.py's next_refresh_at() supplies the
+  # exact deadline from the JWT, and this is the fallback cap.
+  token_refresh_interval: 3600

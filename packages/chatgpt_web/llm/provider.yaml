@@ -1,0 +1,48 @@
+# chatgpt_web--open_responses — ChatGPT's web chat backend, Open Responses
+# wire format on the gateway side.
+#
+# Requests reaching this shim are translated by the ``chatgpt_web`` transport
+# into the web conversation payload (``messages`` with
+# ``author``/``content``/``metadata``, a web model slug such as
+# ``gpt-5-6-instant``) and the web SSE patch stream is translated back into
+# Open Responses events.  The web backend carries text only: a request that
+# declares tools is refused with 400.
+name: chatgpt_web--open_responses
+model_type: llm
+format: open_responses
+display_name: ChatGPT Web
+hint_msg:
+  en: "ChatGPT's web chat backend (chatgpt.com/backend-api), including the web/mobile Instant mode: Instant text chats do not count toward the shared ChatGPT+Codex usage allowance. Undocumented, reverse-engineered surface protected by browser checks (including a TLS fingerprint this lane does not imitate): expect refusals, and use at your own risk with respect to OpenAI's terms. Text only; tools are refused. Requires a chatgpt.com session cookie as the provider's api_key or CHATGPT_WEB_SESSION."
+  zh: "ChatGPT 网页版聊天后端（chatgpt.com/backend-api），包含网页/手机端的 Instant 模式：Instant 文本对话不计入 ChatGPT 与 Codex 共享的用量额度。该接口未公开、经逆向实现，并带有浏览器校验（本通道不模拟 TLS 指纹）：可能被拒绝，使用风险自负，请遵守 OpenAI 条款。仅支持文本，拒绝工具调用。需要将 chatgpt.com 会话 cookie 作为 provider 的 api_key 或通过 CHATGPT_WEB_SESSION 提供。"
+
+connection:
+  base_url: https://chatgpt.com
+  models_path: https://chatgpt.com/backend-api/models?iim=false&is_gizmo=false
+  # The web conversation endpoint is an SSE stream only.
+  stream_required: true
+  transport: chatgpt_web
+  # Browser-shaped headers the web backend expects.  The proof-of-work payload
+  # carries the same User-Agent.
+  headers:
+    accept-language: en-US,en;q=0.9
+    oai-language: en-US
+    origin: https://chatgpt.com
+    referer: https://chatgpt.com/
+    user-agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
+
+# The lane is stateless: the caller sends the full history in ``input`` and the
+# transport opens no server-side conversation (history_and_training_disabled).
+store_default: false
+
+# Same reasoning capability the OpenAI Responses lane declares: effort travels
+# in ``reasoning.effort`` and the transport maps it onto the web's
+# instant/standard/extended modes.
+reasoning:
+  effort_field: reasoning.effort
+  effort_range: [minimal, max]
+  visibility_modes:
+    auto: auto
+    concise: concise
+    detailed: detailed
+
+response_id_prefix: "resp_"

@@ -1,0 +1,16 @@
+# One manifest per extension folder; the schema is contracts/extension_manifest.schema.json.
+id: chatgpt_web
+name: "ChatGPT Web (instant)"
+version: 0.1.0
+maturity: experimental
+tags: ["tier:subscription", "auth:session-cookie"]
+homepage: https://github.com/Oaklight/llm-rosetta-ext-contrib/tree/main/packages/chatgpt_web
+requires:
+  surface: 1
+  ir: 1
+provides:
+  shims: [chatgpt_web--open_responses]
+  transports: [chatgpt_web]
+summary:
+  en: "ChatGPT's web chat backend (chatgpt.com/backend-api), including the web/mobile Instant mode whose text chats do not count toward the shared ChatGPT+Codex allowance. Undocumented, reverse-engineered surface: experimental, text only, ToS risk."
+  zh: "ChatGPT 网页版聊天后端（chatgpt.com/backend-api），包含 Instant 模式（文本对话不计入 ChatGPT 与 Codex 共享额度）。接口未公开、经逆向实现：实验性、仅文本、有封号/条款风险。"
