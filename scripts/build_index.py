@@ -61,9 +61,7 @@ INDEX_VERSION = 1
 #: Extensions kept in the repository but not published.  A wheel that is not
 #: published must not stay in the index either, so ``merge`` also drops the id
 #: from the previous release.  Reinstating one means removing its id here.
-WITHDRAWN: dict[str, str] = {
-    "antigravity": "temporarily withheld from publication; the extension stays in the repository",
-}
+WITHDRAWN: dict[str, str] = {}
 
 #: A vendor-level ``logo:`` line (no indentation: lane files nest theirs).
 _LOGO_RE = re.compile(r"^logo:\s*(.+?)\s*$", re.MULTILINE)

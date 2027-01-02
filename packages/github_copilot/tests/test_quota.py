@@ -140,7 +140,7 @@ class TestTheParse:
         body = {
             "copilot_plan": "individual",
             "access_type_sku": "free_limited_copilot",
-            "quota_reset_date": "2027-01-01",
+            "quota_reset_date": "2099-01-01",
             "quota_snapshots": {
                 "chat": {
                     "entitlement": 200,
