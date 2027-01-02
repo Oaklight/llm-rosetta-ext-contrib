@@ -514,3 +514,36 @@ def test_a_bypassed_host_connects_directly(monkeypatch):
     _set_proxy(monkeypatch, "https", "http://127.0.0.1:3128")
     monkeypatch.setattr(urllib.request, "proxy_bypass", lambda host: True)
     assert transport_module._proxy_for("chatgpt.com", "https") is None
+
+
+def test_session_id_becomes_header_and_prompt_cache_key(monkeypatch):
+    class P(_Provider):
+        session_id = "conv-123"
+
+        def session_headers(self):
+            return {"session_id": "conv-123"}
+
+    assert CodexTransport()._headers(P(), None)["session_id"] == "conv-123"
+    seen = {}
+
+    def fake_open(req, timeout):
+        seen["body"] = json.loads(req.data)
+        return _Resp(200, body=b"", headers={"content-type": "text/event-stream"})
+
+    monkeypatch.setattr(transport_module, "_open", fake_open)
+    asyncio.run(
+        CodexTransport().send(P(), "https://x/responses", {"model": "m"})
+    )
+    assert seen["body"]["prompt_cache_key"] == "conv-123"
+
+
+def test_no_session_id_adds_no_cache_key(monkeypatch):
+    seen = {}
+
+    def fake_open(req, timeout):
+        seen["body"] = json.loads(req.data)
+        return _Resp(200, body=b"", headers={"content-type": "text/event-stream"})
+
+    monkeypatch.setattr(transport_module, "_open", fake_open)
+    asyncio.run(CodexTransport().send(_Provider(), "https://x/responses", {"model": "m"}))
+    assert "prompt_cache_key" not in seen["body"]
