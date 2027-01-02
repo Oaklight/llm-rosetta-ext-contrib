@@ -273,14 +273,14 @@ def _open_pooled(req: urllib.request.Request, timeout: float, proxy: Any = None)
         # an https target is tunnelled and the proxy never sees the request.
         target = req.full_url
         headers.update(_proxy_headers(proxy))
-    for attempt in (0, 1):
+    for _ in range(_POOL_MAX_IDLE + 1):
         conn, reused = _POOL.acquire(key, timeout)
         try:
             conn.request(req.get_method(), target, body=req.data, headers=headers)
             resp = conn.getresponse()
         except _STALE as exc:
             conn.close()
-            if reused and attempt == 0:
+            if reused:
                 continue
             raise urllib.error.URLError(exc) from exc
         except (OSError, http.client.HTTPException) as exc:
@@ -335,6 +335,12 @@ class CodexTransport(UpstreamTransport):
             headers[key] = value
         for key, value in _header_items(getattr(provider_info, "headers", None)):
             headers[key] = value
+        # The conversation id the gateway derived (``connection.session_header``):
+        # the backend routes on it to keep a conversation on one cache shard.
+        session_headers = getattr(provider_info, "session_headers", None)
+        if callable(session_headers):
+            for key, value in _header_items(session_headers()):
+                headers[key] = value
         auth = (
             provider_info.auth_headers()
             if callable(getattr(provider_info, "auth_headers", None))
@@ -360,6 +366,13 @@ class CodexTransport(UpstreamTransport):
     def _request(self, provider_info, url, body, extra_headers):
         payload = dict(body)
         payload["stream"] = True  # the lane declares stream_required
+        # Without a cache key the backend spreads requests of one conversation
+        # across cache shards and a large prefix rarely hits (measured: 12% of
+        # input tokens cached on 250-500K prompts).  The Codex CLI sends the
+        # thread id as ``prompt_cache_key``; do the same.
+        session_id = getattr(provider_info, "session_id", None)
+        if isinstance(session_id, str) and session_id:
+            payload.setdefault("prompt_cache_key", session_id)
         headers = self._headers(provider_info, extra_headers)
         timeout = self.timeout
         provider_timeout = getattr(provider_info, "timeout", None)

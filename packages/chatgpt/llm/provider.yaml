@@ -24,6 +24,9 @@ connection:
   # a source format the gateway cannot yet reassemble (aggregation for
   # Responses is #1061) rather than returning something broken or empty.
   stream_required: true
+  # The backend keeps a conversation on one cache shard by this header (the
+  # Codex CLI sends its thread id here); without it a long prefix rarely hits.
+  session_header: session_id
   manage_usage_url: https://chatgpt.com/settings/usage
 
 # The SIWC access token this lane signs in with is refused by every usage
