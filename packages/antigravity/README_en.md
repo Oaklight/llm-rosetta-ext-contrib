@@ -4,126 +4,136 @@ English | [中文](README_zh.md)
 
 Antigravity as a provider for
 [llm-rosetta](https://github.com/Oaklight/llm-rosetta), through the vendor's
-own `agy` CLI over ACP.
+own `agy` CLI (1.6.x) over ACP.
 
-The lane does not call Google's Code Assist API. It starts `agy acp` and speaks
-the Agent Client Protocol to it, so the Google sign-in, the access token and
-the project stay with `agy`. This is deliberately the least indirect way to use
-the plan: Google suspends accounts it sees calling Code Assist outside
-Antigravity's own client, and driving the vendor's CLI keeps the request inside
-the client Google expects. That risk is not removed.
+The extension ships its own `antigravity_acp` transport instead of using the
+gateway's built-in `acp` lane. It starts `agy acp --process-per-session` and
+speaks the Agent Client Protocol to it, so the Google sign-in, the access
+token and the project stay with `agy`. This is deliberately the least
+indirect way to use the plan: Google suspends accounts it sees calling Code
+Assist outside Antigravity's own client, and driving the vendor's CLI keeps
+the request inside the client Google expects. That risk is not removed.
 
 ## Install
 
 ```bash
-pip install "git+https://github.com/Oaklight/llm-rosetta-ext-contrib@antigravity/v0.5.7#subdirectory=packages/antigravity"
+pip install "git+https://github.com/Oaklight/llm-rosetta-ext-contrib@main#subdirectory=packages/antigravity"
 ```
 
 ## Requirements
 
 - Python >= 3.10
-- `llm-rosetta >= 0.14.0.dev40` (the first core whose exchanges may be
-  vendor-managed, whose ACP lanes get a persistent home, and which reads
-  `acp.argv` plus the three-state `acp.harden`; see Oaklight/llm-rosetta#1681,
-  #1683 and #1684)
-- `agy` on the gateway host (the profile measures come from `agy` 1.5.13;
-  the live tool round trip from 1.5.14)
+- `llm-rosetta >= 0.14.0.dev42` (core's extension transport and contract surface)
+- `agy` **1.6.0 or newer** on the gateway host. The official installer is
+  `curl -fsSL https://antigravity.google/cli/install.sh | bash`; an older
+  release is refused at handshake with a message naming `agy update`.
 
 ## Sign in
 
 Run `agy` once in a terminal on the gateway host and complete the Google
-sign-in, or use the admin panel's **Sign in** button. Both drive the same
-`agy acp --login`, and the gateway passes `--gemini-dir <acp_home>`, so the
+sign-in, or use the admin panel's **Sign in** button. Both drive
+`agy acp --login` with the lane's profile (`--gemini-dir <acp_home>`), so the
 login lands in the lane's persistent profile. The panel shows the URL and
 writes the pasted code back.
 
-`acp_home` is the lane's persistent home: `<data_dir>/acp/<provider-name>` by
-default. On a desktop host `agy` stores the token in the system keyring
-(`service=gemini`, `username=antigravity`); the panel reads the account
-address and token expiry from there and never returns the token itself.
+`acp_home` is the lane's persistent profile: `<data_dir>/lanes/<provider>` by
+default. Each lane is credential-isolated: the transport, the admin sign-in
+and the quota command start `agy` with `HOME`, `XDG_CONFIG_HOME`,
+`XDG_STATE_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME` and `GEMINI_HOME` under
+that home, plus `SSH_CONNECTION` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`,
+so `agy` stores the Google sign-in in the lane's own token file
+(`<home>/antigravity-cli/antigravity-oauth-token[-unified]`) instead of the
+host-wide keyring. Two provider entries on one machine therefore hold two
+independent accounts, and the host `agy` login is neither read nor modified.
+The panel reads the account address and token expiry from that file and never
+returns the token itself.
 
-On a headless host without a keyring, `agy` falls back to a token file under
-`--gemini-dir`. The file stays in the persistent home, so mounting
-`server.data_dir` on a volume reuses the login after a restart or an image
-upgrade. The published image declares `/config` as a volume and keeps its data
-in `/config/data`, so a volume on `/config` is enough. In this mode the panel
-cannot read the token store; it records a non-secret marker in
-`<acp_home>/.llm-rosetta-login.json` after the CLI reports success and shows
-the lane as connected. The gateway never holds the Google token. On such a
-host `Connected` means "the CLI last reported a successful sign-in", not that
-the token is still valid.
+The token file stays in the persistent profile, so mounting `server.data_dir`
+on a volume reuses the login after a restart or image upgrade. The panel also
+records a non-secret marker `<acp_home>/.llm-rosetta-login.json` when the CLI
+reports success but no token file is readable yet.
 
-**Sign out** removes the headless marker and, on a desktop host, the `agy`
-keyring entry. It does not revoke the Google grant upstream. Removing the
-marker returns the lane to its setup state, so the next render offers the
-sign-in again.
+**Sign out** removes the lane's token files and marker. It leaves the host
+keyring and every other lane untouched, and it does not revoke the Google
+grant upstream.
 
 ### Switch or share a profile
 
-`acp.home` selects another home; an absolute path is used as written, `~` is
-expanded, and a relative path is taken under the data directory. The same
-setting drives the agent's `--gemini-dir` and the panel's sign-in, so the two
-cannot disagree:
+Set `transport_options.home` on the provider entry to an absolute path; the
+transport's `--gemini-dir`, workspace, admin sign-in and quota command use
+that directory. The default expands the gateway's `{lane_home}`:
 
 ```jsonc
 {
   "providers": {
     "antigravity": {
       "type": "antigravity--acp",
-      "acp": { "home": "/srv/llm-rosetta/gemini-work" }
+      "transport_options": { "home": "/srv/llm-rosetta/agy-work" }
     }
   }
 }
 ```
 
-A desktop keyring is one entry for the whole installation, so a keyring-backed
-host shares one Google account across provider entries. A headless host keeps
-one login per home.
+To switch accounts, add a second provider entry with another `home`, and sign
+in there from the admin panel. Because every lane keeps its token in its own
+home, the two accounts never collide. `transport_options.harden: false`
+disables the gateway-owned profile and with it the isolation; only use it with
+an explicit `--gemini-dir` and your own environment.
 
-### Switch the installed version
-
-The agent command names an **install**; `acp.home` names the **profile**. To
-run another `agy` build, point `acp.argv` at it and leave the home in place:
+To run another `agy` build, point `transport_options.argv` at it; the profile
+stays in `home`:
 
 ```jsonc
 {
   "providers": {
     "antigravity": {
       "type": "antigravity--acp",
-      "acp": {
-        "home": "saved/antigravity-work",
-        "argv": ["/opt/agy-1.7/bin/agy", "acp"]
+      "transport_options": {
+        "home": "/srv/llm-rosetta/agy-work",
+        "argv": ["/opt/agy-1.6/bin/agy", "acp"]
       }
     }
   }
 }
 ```
 
-The older top-level `acp_argv` remains an alias. Hardening follows the
-executable name by default: a command whose executable is `agy` keeps
-`--gemini-dir`, the no-tools agent, the deny-all hook and the session gate, so
-a switch to another `agy` build neither re-enables host tools nor costs the
-sign-in. A renamed download (`agy-1.7`) or a wrapper is not recognised by
-name; set `acp.harden: true` to force the profile on it (a wrapper must pass
-`agy`'s flags through), or `acp.harden: false` to run it as written. An
-unhardened `agy` command must name `--gemini-dir`, so the agent and the
-sign-in still share one profile.
+`transport_options.harden` (default `true`) adds
+`--dangerously-skip-permissions=false`, `--process-per-session`,
+`--disable-telemetry`, `--include-default-customizations=false` and
+`--gemini-dir <home>`, removes any operator `--agent`, and writes the
+hardened profile. `--disable-telemetry` stops agy's Clearcut event reporting,
+and `--include-default-customizations=false` skips loading agy's bundled
+customizations; auth, model listing and quota still talk to Google as
+required. The transport also sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` so a
+pinned CLI does not overwrite itself or run background update checks.
 
-A command that hides the whole call in a shell string — `["bash", "-lc", "…
-agy acp"]` — has no literal `acp` token for the sign-in to keep, so the panel
-refuses to drive it rather than guessing a command. Use `["<agy>", "acp"]`, or
-run the CLI's own sign-in in that profile.
+### Admission, timing and optional traffic
 
-Inside the published container, put the install under the mounted data
-directory — for example `/config/data/acp/antigravity/install/agy` — and point
-`argv` at it. The image replaces its own filesystem on upgrade; `/config` is
-the volume, so the next image starts the same binary and finds the same login.
+Each transport instance shares one resource-aware admission controller across
+its providers. While a turn waits it is bounded by a per-provider FIFO queue
+and a transport-wide cap; requests with the same conversation prefix serialize
+per provider. Saturated lanes answer `503 local_capacity` with `Retry-After`.
+The elastic target samples cgroup v2 CPU/memory and PSI and grows or shrinks
+only future grants; existing turns are never killed. Options (all optional
+under `transport_options`):
 
-The admin sign-in runs the same install and, when the command already names
-`--gemini-dir`, writes that directory. Leave `acp.home` unset then, or set it
-to the same path: two different directories are refused rather than split
-between the agent and its sign-in. `acp.argv` needs a core that reads it;
-the core floor of this extension includes that change.
+| Option | Default | What it does |
+|---|---|---|
+| `elastic` | `true` | Let local CPU/memory pressure set the shared turn target |
+| `processes` | `null` | Hard per-provider concurrent turn cap; `null` uses the elastic target |
+| `max_pending` | `8` | Turns that may wait for a slot on this provider (`0` refuses) |
+| `global_max_pending` | `64` | Waiting turns across the whole transport (`0` disables) |
+| `global_processes` | `0` | Hard transport-wide concurrent turn cap (`0` = none) |
+| `queue_timeout` | `null` | Fixed queue wait in seconds; `null` uses the host deadline and disconnect check |
+
+Every turn reports bounded stage timings (`queue_ms`, `spawn_ms`,
+`session_new_ms`, `model_switch_ms`, `first_event_ms`, `total_ms`) in the
+request profile (`antigravity_acp_timing`) and the transport exposes
+`capacity_snapshot()` for `/admin/api/capacity` and `/health`. Hardened turns
+also default `AGY_CLI_MODEL_API_MAX_RETRIES=0` so one host request cannot turn
+into a silent retry storm while holding a session worker and an admission
+slot; set the env var explicitly to override.
+
 
 ## Configure a provider
 
@@ -140,75 +150,85 @@ the core floor of this extension includes that change.
 }
 ```
 
+Model ids come from the ACP session: the `model` config option's values and
+`models.availableModels`. `agy` decides which models it offers a client, so
+the list follows what the session advertises. Switching models mid-session
+uses `session/set_config_option` (or `session/set_model`); a request naming a
+model the session does not offer keeps the model the session reports rather
+than misattributing the answer.
+
 ## Tool policy
 
 `agy` approves its own tools by default, which would hand the gateway host to
-every client of the gateway. The transport therefore starts `agy` in a
-gateway-owned profile (`--gemini-dir <acp_home>`) and re-asserts
-it before every turn:
+every client of the gateway. agy 1.5.17 and later bill a custom `--agent`
+conversation at roughly four times the plan's quota, so the lane runs agy's
+**default agent** and fences its built-in tools instead:
 
-- a custom agent with no tools;
 - a `PreToolUse` hook that permits only the gateway's loopback MCP server;
-- `toolPermission: strict` with `permissions.allow: ["mcp(*)"]`;
-- `--process-per-session`.
+- `toolPermission: strict` with `permissions.allow: ["mcp(*)"]` in the
+  gateway-owned profile;
+- `_meta.antigravity.disabledTools` plus `eagerMcpServers` on `session/new`;
+- the client's permission gate (only declared bridged MCP tools are allowed)
+  and a built-in-tool frame guard that stops the turn with HTTP 502.
 
 Every built-in tool permission request is refused, and a turn in which `agy`
-starts a built-in tool is stopped with HTTP 502.
+starts a built-in tool is stopped.
 
-**Client tools** — tools declared by the API request — are different. They are
-served to `agy` as a loopback HTTP MCP endpoint named `llm_rosetta_tools` in
-`session/new`. `agy` 1.5.14 calls one by its direct MCP name
-(`mcp_llm_rosetta_tools_<tool>`); 1.5.13 used the `call_mcp_tool` meta-tool.
-The gateway hands the call to the API client and answers the pending MCP
-request when the next API request carries the result.
-
-The bridge is tested in core against a fake ACP agent and live-verified
-against `agy` 1.5.14: the request's `echo` tool reached the agent, the agent's
-call suspended the turn, the client's result resumed it, and the agent replied
-with that result. Version 1.5.14 names an MCP tool directly
-(`mcp_llm_rosetta_tools_echo`); 1.5.13 routed it through `call_mcp_tool`. The
-gateway's hook allows both shapes for its own server and nothing else, so
-`tools` is on by default. A model that must not receive client tools can
-declare the other capabilities explicitly:
-
-```jsonc
-{
-  "models": {
-    "gemini-3.1-pro": {
-      "provider": "antigravity",
-      "capabilities": ["text", "vision", "reasoning"]
-    }
-  }
-}
-```
+**Client tools** — tools declared by the API request — are served to `agy`
+from a loopback HTTP MCP endpoint named `llm_rosetta_tools` in `session/new`.
+`agy` lists them eagerly (`_meta: {"antigravity/alwaysLoad": true}`); a call
+suspends the turn and is answered when the next API request carries the tool
+result, continuing the same agy session.
 
 ## Allowance
 
 `agy acp` turns carry only token counts, so the Quota card is filled by the
-vendor CLI itself. The shim declares `quota.local`, and the gateway runs the
-same CLI with the lane's profile:
+vendor CLI itself. The shim declares `quota.local`:
 
 ```
-agy -p "/usage" --output-format json
+agy --gemini_dir <lane_home> usage --output-format json
 ```
 
-`{acp_argv0}` expands to the lane's declared `acp.argv[0]`, so the read follows
-the install the lane uses. Print mode does not accept `--gemini-dir`; the
-profile is passed as `ANTIGRAVITY_APP_DATA_DIR={acp_home}` instead, which is
-why an entry override must keep that variable (or leave `env` unnamed and
-inherit it). If `argv[0]` is a wrapper script, the arguments
-`-p /usage --output-format json` go to the wrapper, which must forward them to
-`agy` unchanged.
+`{lane_home}` expands to the lane's profile directory. The command runs with
+the same isolated `HOME`/`SSH_CONNECTION`/token-storage environment as the
+turn, so it reads that lane's token file only. The probe decodes the
+same `{"status": "SUCCESS", "command": {"name": "usage", "data": {"groups":
+[...]}}}` envelope. If `transport_options.home` names a custom profile,
+override `quota.local.argv` on the provider entry with the same path.
 
-## Verified live: 2026-11-23
+## Verification status
 
-Maturity: beta (tests plus one live verification). The strict-profile measures were made against `agy` 1.5.13; a live `agy acp` tool round trip on 1.5.14 is recorded (tool call out, client result back, agent reply). It has never been configured on the production gateway. Release notes from `vendors.toml`: 0.5.4 adds the vendor-managed auth exchange behind the admin sign-in button; 0.5.5 reads a `--gemini-dir` already in the configured command, so the sign-in follows the install the operator selected, and mirrors the core's three-state `acp.harden` (by name / force / off); 0.5.6 asks the agent for its sign-in state when the keyring cannot be read, and gives secret-tool the session-bus variables a login session sets, so the card names the Google account under a service manager.
+Maturity: **beta**. Covered by tests against a fake `agy` ACP agent (turn
+flow, model listing, tool suspend/resume, built-in tool abort, old-version
+refusal, profile files, permission matching, admission/queue and timing).
+
+Live verification on 2027-01-02 against `agy` 1.6.2 on Linux (gateway
+0.14.5.dev1, extension loaded from its wheel):
+
+- `/v1/models` returned the account's 6 configured models (Gemini Hydrogen /
+  Helium families); `agy models` advertised 8.
+- `GET /admin/api/config/providers/antigravity/quota` returned `status=ok`
+  with the `7 days` and `5 hours` windows; the admin provider card rendered
+  both quota bars.
+- Non-streaming and streaming `gemini-4-hydrogen-low` requests completed;
+  streaming emitted content, `finish_reason=stop`, usage and `[DONE]`.
+- A tool-calling request returned a bridged MCP `tool_calls` result
+  (`add(2,3)`), and a built-in-tool request was refused.
+- Credential isolation ran agy with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` and a
+  lane-local token file; the host keyring was not read or modified.
+- `/admin/api/capacity` exposed the `antigravity_acp` snapshot with
+  `admitted`/`released` counters and stage timings.
+- Hardened spawns passed `--disable-telemetry` and
+  `--include-default-customizations=false`; the worker log showed only the
+  required Google endpoints.
 
 ## Limitations
 
-- `acp.harden: false` turns the gateway-owned profile off for a custom `agy`
-  command; the command then runs as written and can re-enable host tools, at
-  the operator's own risk.
+- `transport_options.harden: false` turns the gateway-owned profile off for a
+  custom `agy` command; the command then runs as written and can re-enable
+  host tools, at the operator's own risk.
+- A single prompt above agy's 128 KiB limit is not split yet; very long
+  histories are sent whole.
 - ACP turns carry no sampling parameters; those settings are reported as
   dropped conversion warnings.
 - Google may suspend an account used outside Antigravity's own client. Use this

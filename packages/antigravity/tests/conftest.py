@@ -24,7 +24,9 @@ _FOLDER = _PACKAGES / "antigravity"
 def _bind_package() -> None:
     if "llm_rosetta_ext.antigravity" in sys.modules:
         return
-    namespace = sys.modules.setdefault("llm_rosetta_ext", types.ModuleType("llm_rosetta_ext"))
+    namespace = sys.modules.setdefault(
+        "llm_rosetta_ext", types.ModuleType("llm_rosetta_ext")
+    )
     if not hasattr(namespace, "__path__"):
         namespace.__path__ = []  # type: ignore[attr-defined]
     spec = importlib.util.spec_from_file_location(

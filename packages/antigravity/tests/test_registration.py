@@ -35,11 +35,29 @@ class TestWhatTheShimDeclares:
     def test_the_transport_and_the_agent_command_are_declared(self):
         connection = shim().connection
 
-        assert connection.transport == "acp"
-        assert connection.acp_argv == (
+        assert connection.transport == "antigravity_acp"
+        assert connection.transport_options["argv"] == ["agy", "acp"]
+        assert connection.transport_options["home"] == "{lane_home}"
+        assert connection.transport_options["harden"] is True
+        assert connection.acp_env == {"AGY_CLI_DISABLE_AUTO_UPDATE": "true"}
+
+    def test_the_extension_ships_its_own_transport(self):
+        from llm_rosetta_ext.antigravity.transport import TRANSPORTS
+
+        assert set(TRANSPORTS) == {"antigravity_acp"}
+
+    def test_the_quota_probe_uses_the_usage_subcommand(self):
+        from llm_rosetta.api import get_shim
+
+        quota = get_shim(SHIM).quota
+        assert quota is not None
+        assert quota.local_argv == (
             "agy",
-            "acp",
-            "--dangerously-skip-permissions=false",
+            "--gemini_dir",
+            "{lane_home}",
+            "usage",
+            "--output-format",
+            "json",
         )
 
     def test_it_declares_no_credential_of_its_own(self):
@@ -51,10 +69,12 @@ class TestWhatTheShimDeclares:
 
     def test_the_lane_does_not_pin_a_shared_profile(self):
         """The gateway names a per-lane home; the shim must not fix one."""
-        assert not shim().connection.acp_env
+        env = shim().connection.acp_env
+        assert set(env) == {"AGY_CLI_DISABLE_AUTO_UPDATE"}
+        assert "{lane_home}" not in env.values()
 
-    def test_built_in_tools_are_disabled_by_the_profile_not_the_session(self):
-        """``agy`` is hardened on disk, so no request-side switch is needed."""
+    def test_built_in_tools_are_disabled_by_the_profile_and_the_session(self):
+        """The transport hardens on disk and passes disabledTools per session."""
         assert shim().connection.acp_session_meta is None
 
     def test_the_vendor_title_names_the_product(self):

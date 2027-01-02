@@ -3,10 +3,12 @@
 The Antigravity ACP lane is keyless: ``agy`` authenticates itself and the
 gateway never sees the token.  On a desktop Linux host the token lives in the
 keyring as one entry for the whole installation (``service=gemini``,
-``user=antigravity``), so every provider of this shim shares one Google
-account there.  A headless host or container has no keyring; ``agy`` then
-falls back to a token file under its ``--gemini-dir``.  The gateway gives each
-lane a persistent ``--gemini-dir`` under its data directory, so both the admin
+``user=antigravity``; agy 1.5.30 and later use the unified track
+``user=antigravity-unified`` while ``.gemini/antigravity-unified-session``
+marks it active), so every provider of this shim shares one Google account
+there.  A headless host or container has no keyring; ``agy`` then falls back
+to a token file under its ``--gemini-dir``.  The gateway gives each lane a
+persistent ``--gemini-dir`` under its data directory, so both the admin
 sign-in and the ACP agent use the same store, and a mounted data volume keeps
 it across restarts and image upgrades.
 
@@ -20,10 +22,13 @@ credential ring and never appears in a response.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import os
 import re
 import shutil
+import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -44,9 +49,18 @@ from llm_rosetta.contracts.cli_login import (
     subprocess_env,
 )
 
-#: The keyring entry ``agy`` writes.  Measured on agy 1.5.14.
+#: The keyring entry ``agy`` writes.  ``antigravity`` is the legacy entry;
+#: agy 1.5.30 and later sign in on the unified track (``antigravity`` +
+#: ``-unified``) while the empty flag file ``.gemini/antigravity-unified-session``
+#: is present (measured on agy 1.5.30+).
 KEYRING_SERVICE = "gemini"
 KEYRING_USER = "antigravity"
+KEYRING_USER_UNIFIED = "antigravity-unified"
+
+#: A non-empty SSH_CONNECTION makes agy keep its sign-in in the lane's token
+#: file instead of the host-wide keyring.  Kept in sync with
+#: ``llm_rosetta_ext.antigravity.transport.profile``.
+ISOLATED_SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0"
 
 #: How long the keyring may lag behind the CLI's exit.
 KEYRING_WAIT = 10.0
@@ -65,20 +79,34 @@ def _home(ctx: AuthContext) -> str:
 
 
 def _declared_argv(ctx: AuthContext) -> list[str]:
-    """The agent command the ACP transport will start, when the entry sets one.
+    """The agent command the transport will start, when the entry sets one.
 
-    ``acp.argv`` is the current spelling; ``acp_argv`` is its older alias.
-    Both name an install — another version is another path — while the profile
-    stays in ``acp.home``.
+    ``transport_options.argv`` is the spelling this extension's transport
+    reads; ``acp.argv`` and ``acp_argv`` remain recognised for providers that
+    configure them.  They name an install — another version is another path
+    — while the profile stays in the lane's home.
     """
     config = ctx.config or {}
-    block = config.get("acp")
-    argv = block.get("argv") if isinstance(block, dict) else None
+    options = config.get("transport_options")
+    argv = options.get("argv") if isinstance(options, dict) else None
+    if not isinstance(argv, (list, tuple)) or not argv:
+        block = config.get("acp")
+        argv = block.get("argv") if isinstance(block, dict) else None
     if not isinstance(argv, (list, tuple)) or not argv:
         argv = config.get("acp_argv")
     if not isinstance(argv, (list, tuple)) or not argv:
         return []
     return [str(part) for part in argv]
+
+
+def _configured_home(ctx: AuthContext) -> str | None:
+    """The explicit ``transport_options.home`` the entry names, if any."""
+    options = (ctx.config or {}).get("transport_options")
+    if isinstance(options, dict):
+        home = options.get("home")
+        if isinstance(home, str) and home.strip() and "{" not in home:
+            return home.strip()
+    return None
 
 
 #: Executable names the transport treats as the Antigravity CLI.  Kept in
@@ -147,10 +175,13 @@ def _gateway_owned_profile(ctx: AuthContext) -> bool:
     command as written.  With no command in the entry the shim's default is
     ``agy``, so the home is owned.
     """
-    block = (ctx.config or {}).get("acp")
-    declared = block.get("harden") if isinstance(block, dict) else None
-    if declared is not None:
-        return declared is True
+    options = (ctx.config or {}).get("transport_options")
+    declared = options.get("harden") if isinstance(options, dict) else None
+    if declared is None:
+        block = (ctx.config or {}).get("acp")
+        declared = block.get("harden") if isinstance(block, dict) else None
+    if isinstance(declared, bool):
+        return declared
     argv = _declared_argv(ctx)
     if not argv:
         return True
@@ -187,7 +218,7 @@ def _login_argv(ctx: AuthContext) -> list[str]:
     else:
         prefix = [_executable(ctx), "acp"]
     argv = [*prefix, "--login"]
-    home = _gemini_dir(declared)
+    home = _gemini_dir(declared) or _configured_home(ctx)
     if home is None and _gateway_owned_profile(ctx):
         home = _home(ctx)
     if home:
@@ -204,7 +235,7 @@ LOGIN_MARKER = ".llm-rosetta-login.json"
 
 def _home_dir(ctx: AuthContext) -> Path | None:
     """The lane's persistent directory, or the record directory on old cores."""
-    root = _home(ctx) or ctx.state_dir
+    root = _configured_home(ctx) or _home(ctx) or ctx.state_dir
     return Path(root) if root else None
 
 
@@ -297,14 +328,42 @@ def _session_env() -> dict[str, str]:
     return env
 
 
-def _read_account() -> dict[str, Any] | None:
-    """The signed-in account record, without its token.
+def _unified_active(ctx: AuthContext) -> bool:
+    """Whether agy uses its unified sign-in track for this profile."""
+    candidates: list[Path] = []
+    for root in (_configured_home(ctx), _home(ctx)):
+        if root:
+            path = Path(root)
+            candidates.append(path / "antigravity-unified-session")
+            candidates.append(path / ".gemini" / "antigravity-unified-session")
+            candidates.append(
+                path / "antigravity-cli" / "antigravity-oauth-token-unified-session"
+            )
+    candidates.append(Path.home() / ".gemini" / "antigravity-unified-session")
+    return any(path.exists() for path in candidates)
 
-    ``None`` means "no account, or the keyring cannot be read".  Callers ask
-    :func:`_keyring_available` when the two must be told apart.
-    """
-    if not _keyring_available():
+
+def _decode_secret(raw: str) -> dict[str, Any] | None:
+    """Decode a go-keyring value (raw JSON, base64 or hex) into a mapping."""
+    text = raw.strip()
+    if text.startswith("go-keyring-base64:"):
+        try:
+            text = base64.b64decode(text.split(":", 1)[1]).decode("utf-8")
+        except (binascii.Error, ValueError, UnicodeDecodeError):
+            return None
+    elif text.startswith("go-keyring-encoded:"):
+        try:
+            text = bytes.fromhex(text.split(":", 1)[1]).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return None
+    try:
+        data = json.loads(text)
+    except ValueError:
         return None
+    return data if isinstance(data, dict) else None
+
+
+def _keyring_lookup(user: str) -> dict[str, Any] | None:
     captured = run_capture(
         [
             "secret-tool",
@@ -312,7 +371,7 @@ def _read_account() -> dict[str, Any] | None:
             "service",
             KEYRING_SERVICE,
             "username",
-            KEYRING_USER,
+            user,
         ],
         env=_session_env(),
         timeout=10.0,
@@ -322,11 +381,57 @@ def _read_account() -> dict[str, Any] | None:
     code, stdout, _ = captured
     if code != 0 or not stdout.strip():
         return None
-    try:
-        data = json.loads(stdout)
-    except ValueError:
+    return _decode_secret(stdout)
+
+
+def _token_file(ctx: AuthContext) -> dict[str, Any] | None:
+    """Read the headless file-based sign-in record under the lane's profile."""
+    root = _configured_home(ctx) or _home(ctx)
+    if not root:
         return None
-    return data if isinstance(data, dict) else None
+    base = Path(root) / "antigravity-cli"
+    names = (
+        ("antigravity-oauth-token-unified", "antigravity-oauth-token")
+        if _unified_active(ctx)
+        else ("antigravity-oauth-token", "antigravity-oauth-token-unified")
+    )
+    for name in names:
+        try:
+            data = json.loads((base / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+def _read_account(ctx: AuthContext | None = None) -> dict[str, Any] | None:
+    """The signed-in account record, without its token.
+
+    An isolated lane reads only its own token file under the lane home: the
+    host-wide keyring belongs to other profiles and must not leak an account
+    into this lane.  A non-isolated lane keeps the legacy order (keyring,
+    then file).  ``None`` means no readable account.  The token itself is
+    never returned by :func:`_summary`.
+    """
+    if ctx is not None and _gateway_owned_profile(ctx):
+        return _token_file(ctx)
+    if _keyring_available():
+        context = ctx
+        if context is not None and _unified_active(context):
+            data = _keyring_lookup(KEYRING_USER_UNIFIED)
+            if data:
+                return data
+        data = _keyring_lookup(KEYRING_USER)
+        if data:
+            return data
+        if ctx is not None:
+            data = _keyring_lookup(KEYRING_USER_UNIFIED)
+            if data:
+                return data
+    if ctx is not None:
+        return _token_file(ctx)
+    return None
 
 
 _RFC3339 = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(.*)$")
@@ -369,6 +474,74 @@ def _summary(data: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
+def _browser_guard() -> str:
+    """A directory whose ``xdg-open``/``open`` shims do nothing.
+
+    ``agy acp --login`` opens the sign-in URL in the host browser itself in
+    addition to printing it.  The admin panel already opens one tab for that
+    URL, so the CLI's own attempt showed the same page twice.  Prepending this
+    directory to ``PATH`` for the login subprocess turns the CLI's opener into
+    a no-op; the panel's tab is the only one shown.
+    """
+    root = Path(tempfile.gettempdir()) / "llm-rosetta-agy-browser-guard"
+    root.mkdir(parents=True, exist_ok=True)
+    for name in ("xdg-open", "open", "sensible-browser", "x-www-browser"):
+        path = root / name
+        if not path.exists():
+            path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            try:
+                path.chmod(0o755)
+            except OSError:  # pragma: no cover
+                pass
+    return str(root)
+
+
+def _expand_lane_env(env: dict[str, str], home: str | None) -> dict[str, str]:
+    """Expand the lane placeholders the gateway leaves in a non-acp acp_env."""
+    if not home:
+        return env
+    out: dict[str, str] = {}
+    for key, value in env.items():
+        for token in (
+            "{lane_home}",
+            "{lane_state_dir}",
+            "{acp_home}",
+            "{acp_state_dir}",
+        ):
+            value = value.replace(token, home)
+        out[key] = value
+    return out
+
+
+def _isolated_env(home: str, env: dict[str, str]) -> dict[str, str]:
+    """Isolate agy's sign-in to the lane home (same rules as the transport)."""
+    root = os.path.abspath(os.path.expanduser(home))
+    out = dict(env)
+    out["HOME"] = root
+    out["GEMINI_HOME"] = os.path.join(root, ".gemini")
+    out["XDG_CONFIG_HOME"] = os.path.join(root, ".config")
+    out["XDG_STATE_HOME"] = os.path.join(root, ".local", "state")
+    out["XDG_DATA_HOME"] = os.path.join(root, ".local", "share")
+    out["XDG_CACHE_HOME"] = os.path.join(root, ".cache")
+    out["SSH_CONNECTION"] = ISOLATED_SSH_CONNECTION
+    out["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
+    out["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+    return out
+
+
+def _login_env(ctx: AuthContext) -> dict[str, str]:
+    """The sign-in subprocess environment, isolated and with openers off."""
+    home_dir = _home_dir(ctx)
+    base = _expand_lane_env(_acp_env(ctx), str(home_dir) if home_dir else None)
+    env = subprocess_env(base)
+    if home_dir is not None and _gateway_owned_profile(ctx):
+        env = _isolated_env(str(home_dir), env)
+    guard = _browser_guard()
+    env["PATH"] = guard + os.pathsep + env.get("PATH", "")
+    env.setdefault("BROWSER", os.path.join(guard, "xdg-open"))
+    return env
+
+
 class AntigravityCliExchange(BaseAuthExchange):
     """Drive ``agy``'s own Google sign-in from the admin panel."""
 
@@ -385,9 +558,13 @@ class AntigravityCliExchange(BaseAuthExchange):
         still tell a restarted deployment with a finished sign-in from one
         that never signed in.
         """
+        if _gateway_owned_profile(ctx):
+            if _read_account(ctx) is not None:
+                return False
+            return _read_marker(ctx) is None and _token_file(ctx) is None
         if not _keyring_available():
-            return _read_marker(ctx) is None
-        return _read_account() is None
+            return _read_marker(ctx) is None and _token_file(ctx) is None
+        return _read_account(ctx) is None
 
     def setup_state_is_authoritative(self, ctx: AuthContext) -> bool:
         """Return ``False``: a missing account is not proof of a sign-out.
@@ -408,16 +585,16 @@ class AntigravityCliExchange(BaseAuthExchange):
 
     def account_id(self, ctx: AuthContext) -> str | None:
         """The signed-in Google address, when the keyring exposes it."""
-        data = _read_account() or {}
+        data = _read_account(ctx) or {}
         email = data.get("id_token_email")
         return email if isinstance(email, str) and email else None
 
     def describe(self, ctx: AuthContext) -> dict[str, Any] | None:
         """Report the Google account and token expiry, never the token."""
-        data = _read_account()
+        data = _read_account(ctx)
         if data:
             return _summary(data)
-        if _keyring_available():
+        if _keyring_available() and not _gateway_owned_profile(ctx):
             return None
         marker = _read_marker(ctx)
         return _summary(marker) if marker else None
@@ -428,7 +605,7 @@ class AntigravityCliExchange(BaseAuthExchange):
             return begin_cli_login(
                 ctx.provider,
                 _login_argv(ctx),
-                env=subprocess_env(_acp_env(ctx)),
+                env=_login_env(ctx),
                 paste_label=(
                     "Paste the authorization code, or the full URL of the page "
                     "you land on"
@@ -444,6 +621,15 @@ class AntigravityCliExchange(BaseAuthExchange):
             complete_cli_login(ctx.provider, callback_url)
         except CliLoginError as exc:
             raise AuthExchangeError(str(exc)) from exc
+        if _gateway_owned_profile(ctx):
+            # The isolated lane stores its token under the lane home, which
+            # the CLI writes before it exits 0.  If no file is readable yet,
+            # record the completion so the panel still shows it as connected.
+            data = _read_account(ctx)
+            if data:
+                return _summary(data)
+            _write_marker(ctx)
+            return {"connected": True, "subject": "Antigravity (Google account)"}
         if not _keyring_available():
             # The CLI exited 0 and this host cannot read the keyring.  The CLI
             # is the authority on its own sign-in; the marker lets a later
@@ -452,7 +638,7 @@ class AntigravityCliExchange(BaseAuthExchange):
             return {"connected": True, "subject": "Antigravity (Google account)"}
         end = time.monotonic() + KEYRING_WAIT
         while time.monotonic() < end:
-            data = _read_account()
+            data = _read_account(ctx)
             if data:
                 return _summary(data)
             time.sleep(0.25)
@@ -471,19 +657,36 @@ class AntigravityCliExchange(BaseAuthExchange):
         """
         cancel_cli_login(ctx.provider)
         _clear_marker(ctx)
+        if _gateway_owned_profile(ctx):
+            # Remove this lane's own token files only; the host keyring may
+            # hold other profiles' accounts and is left untouched.
+            root = _home_dir(ctx)
+            if root is not None:
+                base = root / "antigravity-cli"
+                for name in (
+                    "antigravity-oauth-token",
+                    "antigravity-oauth-token-unified",
+                    "antigravity-oauth-token-unified-session",
+                ):
+                    try:
+                        (base / name).unlink()
+                    except OSError:
+                        pass
+            return False
         if _keyring_available():
-            run_capture(
-                [
-                    "secret-tool",
-                    "clear",
-                    "service",
-                    KEYRING_SERVICE,
-                    "username",
-                    KEYRING_USER,
-                ],
-                env=_session_env(),
-                timeout=10.0,
-            )
+            for user in (KEYRING_USER_UNIFIED, KEYRING_USER):
+                run_capture(
+                    [
+                        "secret-tool",
+                        "clear",
+                        "service",
+                        KEYRING_SERVICE,
+                        "username",
+                        user,
+                    ],
+                    env=_session_env(),
+                    timeout=10.0,
+                )
         return False
 
 

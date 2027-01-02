@@ -20,11 +20,7 @@ import pytest
 
 from llm_rosetta.contracts.auth import AuthContext, AuthExchangeError
 
-MODULE_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "antigravity"
-    / "auth.py"
-)
+MODULE_PATH = Path(__file__).resolve().parents[2] / "antigravity" / "auth.py"
 
 FAKE_CLI = """#!/usr/bin/env python3
 import sys
@@ -90,13 +86,13 @@ def _ctx(
 def _record(module: ModuleType, monkeypatch: pytest.MonkeyPatch, record) -> None:
     """Fake a readable keyring whose only entry is *record* (or nothing)."""
     monkeypatch.setattr(module, "_keyring_available", lambda: True)
-    monkeypatch.setattr(module, "_read_account", lambda: record)
+    monkeypatch.setattr(module, "_read_account", lambda *_args, **_kwargs: record)
 
 
 def _no_keyring(module: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fake a host with no libsecret, where the CLI is the only authority."""
     monkeypatch.setattr(module, "_keyring_available", lambda: False)
-    monkeypatch.setattr(module, "_read_account", lambda: None)
+    monkeypatch.setattr(module, "_read_account", lambda *_args, **_kwargs: None)
 
 
 def test_the_exchange_is_vendor_mediated_and_revocable(exchange_module):
@@ -419,7 +415,10 @@ def test_revoke_clears_the_keyring_entry(exchange_module, cli: Path, monkeypatch
         lambda argv, **kwargs: calls.append(argv) or (0, "", ""),
     )
 
-    assert exchange_module.EXCHANGE.revoke(_ctx(cli)) is False
+    ctx = _ctx(cli)
+    ctx.config["acp"] = {"harden": False}
+
+    assert exchange_module.EXCHANGE.revoke(ctx) is False
 
     assert calls == [
         [
@@ -428,8 +427,16 @@ def test_revoke_clears_the_keyring_entry(exchange_module, cli: Path, monkeypatch
             "service",
             exchange_module.KEYRING_SERVICE,
             "username",
+            exchange_module.KEYRING_USER_UNIFIED,
+        ],
+        [
+            "secret-tool",
+            "clear",
+            "service",
+            exchange_module.KEYRING_SERVICE,
+            "username",
             exchange_module.KEYRING_USER,
-        ]
+        ],
     ]
 
 
@@ -463,3 +470,86 @@ def test_epoch_tolerates_nanoseconds(exchange_module):
 
     assert abs(exchange_module._epoch(RECORD["token"]["expiry"]) - expected) < 0.001
     assert exchange_module._epoch("not a time") is None
+
+
+def test_revoke_clears_the_lane_token_files_not_the_host_keyring(
+    exchange_module, cli: Path, monkeypatch, tmp_path
+):
+    calls: list[list[str]] = []
+    monkeypatch.setattr(exchange_module, "_keyring_available", lambda: True)
+    monkeypatch.setattr(
+        exchange_module,
+        "run_capture",
+        lambda argv, **kwargs: calls.append(argv) or (0, "", ""),
+    )
+    home = tmp_path / "home"
+    base = home / "antigravity-cli"
+    base.mkdir(parents=True)
+    token = base / "antigravity-oauth-token"
+    unified = base / "antigravity-oauth-token-unified"
+    token.write_text("{}", encoding="utf-8")
+    unified.write_text("{}", encoding="utf-8")
+
+    assert exchange_module.EXCHANGE.revoke(_ctx(cli, home=str(home))) is False
+
+    assert not token.exists()
+    assert not unified.exists()
+    assert calls == []
+
+
+def test_the_lane_sign_in_environment_is_isolated(
+    exchange_module, cli: Path, monkeypatch, tmp_path
+):
+    captured: dict[str, Any] = {}
+
+    def fake_begin(provider, argv, *, env=None, **kwargs):
+        captured.update(env or {})
+        return {"authorization_url": "https://accounts.google.com/x"}
+
+    monkeypatch.setattr(exchange_module, "begin_cli_login", fake_begin)
+    home = tmp_path / "lane"
+    exchange_module.EXCHANGE.begin_login(_ctx(cli, home=str(home)))
+
+    assert captured["HOME"] == str(home)
+    assert captured["XDG_CONFIG_HOME"] == str(home / ".config")
+    assert captured["SSH_CONNECTION"]
+    assert captured["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] == "1"
+
+
+def test_an_isolated_lane_reads_its_own_token_file_not_the_keyring(
+    exchange_module, cli: Path, monkeypatch, tmp_path
+):
+    home = tmp_path / "lane"
+    base = home / "antigravity-cli"
+    base.mkdir(parents=True)
+    (base / "antigravity-oauth-token").write_text(json.dumps(RECORD), encoding="utf-8")
+    monkeypatch.setattr(exchange_module, "_keyring_available", lambda: True)
+    monkeypatch.setattr(
+        exchange_module,
+        "_keyring_lookup",
+        lambda user: {"id_token_email": "host@example.com"},
+    )
+
+    assert (
+        exchange_module._read_account(_ctx(cli, home=str(home)))["id_token_email"]
+        == "person@example.com"
+    )
+
+
+def test_begin_login_suppresses_the_cli_browser_opener(
+    exchange_module, cli: Path, monkeypatch, tmp_path
+):
+    captured: dict[str, Any] = {}
+
+    def fake_begin(provider, argv, *, env=None, **kwargs):
+        captured.update(env or {})
+        return {"authorization_url": "https://accounts.google.com/x"}
+
+    monkeypatch.setattr(exchange_module, "begin_cli_login", fake_begin)
+    exchange_module.EXCHANGE.begin_login(_ctx(cli))
+
+    first = captured["PATH"].split(os.pathsep)[0]
+    opener = Path(first) / "xdg-open"
+    assert opener.is_file()
+    assert os.access(opener, os.X_OK)
+    assert captured["BROWSER"] == str(opener)

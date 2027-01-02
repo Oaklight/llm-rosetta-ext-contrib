@@ -42,7 +42,7 @@ id 在本仓库最新 release 的 `index.json` 里查找(由 *Release* 工作流
 <!-- extensions:start -->
 | Logo | Id | Name | Provides | Maturity | Tags |
 |---|---|---|---|---|---|
-| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/antigravity-color.svg" alt="" width="20" height="20"> | [`antigravity`](packages/antigravity) | Google (Antigravity) | shims `antigravity--acp` | beta | `tier:subscription`, `auth:cli` |
+| <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/antigravity-color.svg" alt="" width="20" height="20"> | [`antigravity`](packages/antigravity) | Google (Antigravity) | shims `antigravity--acp`; transport `antigravity_acp` | beta | `tier:subscription`, `auth:cli` |
 | <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/openai.svg" alt="" width="20" height="20"> | [`chatgpt`](packages/chatgpt) | ChatGPT | shims `chatgpt--open_responses` | beta | `tier:subscription`, `auth:oauth` |
 | <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/claude-color.svg" alt="" width="20" height="20"> | [`claude`](packages/claude) | Anthropic Claude (official CLI) | shims `claude--messages`; transport `claude_cli` | experimental | `tier:subscription`, `auth:cli` |
 | <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/workersai-color.svg" alt="" width="20" height="20"> | [`cloudflare_workers_ai`](packages/cloudflare_workers_ai) | Cloudflare Workers AI | shims `cloudflare_workers_ai--chat_completions`, `cloudflare_workers_ai--embeddings`, `cloudflare_workers_ai--open_responses`, `cloudflare_workers_ai--clef` | beta | `tier:paid`, `cap:decision` |
