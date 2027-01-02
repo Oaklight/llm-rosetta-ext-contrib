@@ -88,10 +88,10 @@ class TestAntigravityUsageProbe:
 
         assert plan is None
         assert [window.name for window in windows] == [
-            "Gemini Models — 7 days",
-            "Gemini Models — 5 hours",
-            "Claude and GPT models — 7 days",
-            "Claude and GPT models — 5 hours",
+            "7 days",
+            "5 hours",
+            "7 days",
+            "5 hours",
         ]
         assert windows[0].used_percent == pytest.approx(1.0)
         assert windows[1].used_percent == pytest.approx(1.4, abs=0.01)
@@ -127,7 +127,7 @@ class TestAntigravityUsageProbe:
 
         _, windows = self.probe.parse_local(payload)
 
-        assert [window.name for window in windows] == ["Gemini Models — 7 days"]
+        assert [window.name for window in windows] == ["7 days"]
 
     def test_a_bucket_without_a_share_is_skipped(self):
         payload = {
@@ -168,5 +168,45 @@ class TestAntigravityUsageProbe:
 
         _, windows = self.probe.parse_local(payload)
 
-        assert [window.name for window in windows] == ["Gemini Models — monthly"]
+        assert [window.name for window in windows] == ["monthly"]
         assert windows[0].span_seconds is None
+
+
+def test_camel_case_and_derived_windows_are_accepted():
+    probe = AntigravityUsageProbe()
+    payload = {
+        "status": "SUCCESS",
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": [
+                    {
+                        "displayName": "Gemini Models",
+                        "buckets": [
+                            {
+                                "bucketId": "gemini-weekly",
+                                "displayName": "Weekly Limit Remaining",
+                                "remaining": {"remainingFraction": 0.25},
+                                "resetTime": "2026-12-01T00:00:00Z",
+                            },
+                            {
+                                "id": "gemini-5h",
+                                "name": "Five Hour Limit Remaining",
+                                "remainingFraction": 0.5,
+                            },
+                        ],
+                    }
+                ]
+            },
+        },
+    }
+
+    _, windows = probe.parse_local(payload)
+
+    assert [window.name for window in windows] == [
+        "7 days",
+        "5 hours",
+    ]
+    assert windows[0].used_percent == pytest.approx(75.0)
+    assert windows[1].used_percent == pytest.approx(50.0)
+    assert windows[0].resets_at is not None

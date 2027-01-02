@@ -1,102 +1,119 @@
-# <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/antigravity-color.svg" alt="antigravity: Google Antigravity over ACP logo" height="40"> antigravity: Google Antigravity over ACP
+# <img src="https://cdn.jsdelivr.net/npm/@lobehub/icons-static-svg@1.104.0/icons/antigravity-color.svg" alt="antigravity: Google Antigravity over ACP logo" height="40"> antigravity: 通过 ACP 接入 Google Antigravity
 
 [English](README_en.md) | 中文
 
 Antigravity 作为 [llm-rosetta](https://github.com/Oaklight/llm-rosetta) 的 provider,
-通过厂商自带的 `agy` CLI 以 ACP 方式接入。
+通过厂商自带的 `agy` CLI(1.6.x)以 ACP 方式接入。
 
-该 lane 不调用 Google 的 Code Assist API。它启动 `agy acp` 并与之使用 Agent Client Protocol 通信,
-因此 Google 登录、访问令牌和项目都保留在 `agy` 中。这是使用该套餐时刻意选择的最直接的方式:
-Google 会暂停在 Antigravity 自家客户端之外调用 Code Assist 的账号,而驱动厂商的 CLI 能让请求保持在 Google 预期的客户端之内。
-该风险并未消除。
+本扩展自带 `antigravity_acp` transport,不使用网关内置的 `acp` lane。它启动
+`agy acp --process-per-session` 并与之使用 Agent Client Protocol 通信,因此 Google
+登录、访问令牌和项目都保留在 `agy` 中。这是使用该套餐时刻意选择的最直接的方式:
+Google 会暂停在 Antigravity 自家客户端之外调用 Code Assist 的账号,而驱动厂商的 CLI
+能让请求保持在 Google 预期的客户端之内。该风险并未消除。
 
 ## 安装
 
 ```bash
-pip install "git+https://github.com/Oaklight/llm-rosetta-ext-contrib@antigravity/v0.5.7#subdirectory=packages/antigravity"
+pip install "git+https://github.com/Oaklight/llm-rosetta-ext-contrib@main#subdirectory=packages/antigravity"
 ```
 
 ## 要求
 
 - Python >= 3.10
-- `llm-rosetta >= 0.14.0.dev40`(首个允许 exchange 由厂商管理、为 ACP lane 提供持久 home,并读取
-  `acp.argv` 与三态 `acp.harden` 的核心版本;参见 Oaklight/llm-rosetta#1681、
-  #1683 和 #1684)
-- 网关主机上需有 `agy`(profile 的测量结果来自 `agy` 1.5.13;
-  实机 tool round trip 来自 1.5.14)
+- `llm-rosetta >= 0.14.0.dev42`(核心的扩展 transport 与 contract 接口)
+- 网关主机上需有 **`agy` 1.6.0 或更新版本**。官方安装脚本为
+  `curl -fsSL https://antigravity.google/cli/install.sh | bash`;更旧的版本会在握手时被拒绝,
+  并提示运行 `agy update`。
 
 ## 登录
 
 在网关主机的终端中运行一次 `agy` 并完成 Google 登录,或使用管理面板的 **Sign in** 按钮。
-两者驱动的是同一个 `agy acp --login`,且网关会传入 `--gemini-dir <acp_home>`,
-因此登录结果会落在该 lane 的持久 profile 中。面板会显示 URL,并把粘贴的验证码写回。
+两者驱动的是同一个 `agy acp --login`,并传入该 lane 的配置目录(`--gemini-dir <acp_home>`),
+因此登录结果会落在该 lane 的持久配置中。面板会显示 URL,并把粘贴的验证码写回。
 
-`acp_home` 是该 lane 的持久 home:默认为 `<data_dir>/acp/<provider-name>`。在桌面主机上,`agy` 把令牌存入系统 keyring
-(`service=gemini`,`username=antigravity`);面板从中读取账号地址和令牌过期时间,但绝不返回令牌本身。
+`acp_home` 是该 lane 的持久配置目录:默认为 `<data_dir>/lanes/<provider>`。
+每个 lane 都做凭据隔离:transport、管理面板登录和 quota 命令启动 `agy` 时,把 `HOME`、
+`XDG_CONFIG_HOME`、`XDG_STATE_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`、`GEMINI_HOME`
+指向该目录,并设置 `SSH_CONNECTION` 与 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`,
+使 `agy` 把 Google 登录写入该 lane 自己的令牌文件
+(`<home>/antigravity-cli/antigravity-oauth-token[-unified]`),而不是宿主机共享的 keyring。
+因此同一台机器上的两个 provider 条目持有两个独立账号,宿主机自身的 `agy` 登录既不会被读取,
+也不会被修改。面板只从该文件读取账号地址和令牌过期时间,绝不返回令牌本身。
 
-在没有 keyring 的无头主机上,`agy` 会退回到 `--gemini-dir` 下的令牌文件。该文件保留在持久 home 中,
-因此把 `server.data_dir` 挂载到卷上,即可在重启或镜像升级后复用登录。已发布的镜像把 `/config` 声明为卷,
-并将数据存放在 `/config/data`,所以在 `/config` 上挂卷就足够了。在这种模式下,面板无法读取令牌存储;
-它会在 CLI 报告成功后,在 `<acp_home>/.llm-rosetta-login.json` 中记录一个不含机密的标记,并把该 lane 显示为已连接。
-网关从不持有 Google 令牌。在这样的主机上,`Connected` 的含义是“CLI 最近一次报告登录成功”,而不是令牌仍然有效。
+令牌文件保留在持久配置中,因此把 `server.data_dir` 挂载到卷上,即可在重启或镜像升级后复用登录。
+当 CLI 报告成功但暂时读不到令牌文件时,面板会在 `<acp_home>/.llm-rosetta-login.json`
+记录一个不含机密的标记。
 
-**Sign out** 会移除无头标记,并在桌面主机上移除 `agy` 的 keyring 条目。它不会在上游撤销 Google 授权。
-移除标记会让该 lane 回到设置状态,因此下一次渲染会再次提供登录。
+**Sign out** 只删除该 lane 的令牌文件和标记,不碰宿主机 keyring 和其他 lane;不会在上游撤销
+Google 授权。
 
-### 切换或共享 profile
+### 切换或共享配置目录
 
-`acp.home` 用于选择另一个 home;绝对路径按原样使用,`~` 会被展开,相对路径则取自数据目录之下。
-同一个设置同时驱动 agent 的 `--gemini-dir` 和面板的登录,因此两者不会不一致:
+在 provider 配置中把 `transport_options.home` 设为绝对路径;transport 的 `--gemini-dir`、
+工作目录、管理面板登录和 quota 命令都会使用该目录。默认值展开网关的 `{lane_home}`:
 
 ```jsonc
 {
   "providers": {
     "antigravity": {
       "type": "antigravity--acp",
-      "acp": { "home": "/srv/llm-rosetta/gemini-work" }
+      "transport_options": { "home": "/srv/llm-rosetta/agy-work" }
     }
   }
 }
 ```
 
-桌面 keyring 对整个安装只有一个条目,因此基于 keyring 的主机会在各 provider 条目之间共享同一个 Google 账号。
-无头主机则每个 home 保留一份登录。
+要切换账号,添加第二个 provider 条目并配置另一个 `home`,再在管理面板中登录即可。每个 lane
+把令牌存在自己的目录里,两个账号不会冲突。`transport_options.harden: false` 会关闭网关自有
+配置,同时关闭凭据隔离;仅在显式指定 `--gemini-dir` 并自行管理环境时使用。
 
-### 切换已安装的版本
-
-agent 命令指定的是 **install**;`acp.home` 指定的是 **profile**。要运行另一个 `agy` 构建,
-把 `acp.argv` 指向它,并保持 home 不变:
+要运行另一个 `agy` 构建,把 `transport_options.argv` 指向它;配置目录仍由 `home` 决定:
 
 ```jsonc
 {
   "providers": {
     "antigravity": {
       "type": "antigravity--acp",
-      "acp": {
-        "home": "saved/antigravity-work",
-        "argv": ["/opt/agy-1.7/bin/agy", "acp"]
+      "transport_options": {
+        "home": "/srv/llm-rosetta/agy-work",
+        "argv": ["/opt/agy-1.6/bin/agy", "acp"]
       }
     }
   }
 }
 ```
 
-较早的顶层 `acp_argv` 仍作为别名保留。加固默认按可执行文件名决定:可执行文件为 `agy` 的命令会保留
-`--gemini-dir`、无工具 agent、全部拒绝的 hook 和 session gate,
-因此切换到另一个 `agy` 构建既不会重新启用主机工具,也不会丢失登录。重命名后的下载文件(`agy-1.7`)或包装脚本无法按名称识别;
-设置 `acp.harden: true` 可对其强制应用该 profile(包装脚本必须把 `agy` 的参数原样透传),
-或设置 `acp.harden: false` 让它按原样运行。未加固的 `agy` 命令必须指明 `--gemini-dir`,
-这样 agent 和登录仍共用同一个 profile。
+`transport_options.harden`(默认 `true`)会追加
+`--dangerously-skip-permissions=false`、`--process-per-session`、`--disable-telemetry`、
+`--include-default-customizations=false` 和 `--gemini-dir <home>`,移除操作员写的 `--agent`,
+并写入加固后的配置。`--disable-telemetry` 关闭 agy 的 Clearcut 事件上报,
+`--include-default-customizations=false` 跳过加载 agy 自带的默认定制内容;认证、模型列表和
+quota 仍会按需访问 Google。transport 还设置 `AGY_CLI_DISABLE_AUTO_UPDATE=true`,
+避免固定版本的 CLI 自我覆盖或执行后台更新检查。
 
-如果命令把整个调用藏在 shell 字符串里,例如 `["bash", "-lc", "… agy acp"]`,登录就没有可保留的字面 `acp` 参数,
-因此面板会拒绝驱动它,而不是去猜测命令。请使用 `["<agy>", "acp"]`,或在该 profile 中运行 CLI 自带的登录。
+### 准入控制、分阶段计时与可选流量
 
-在已发布的容器内,请把 install 放在挂载的数据目录下,例如 `/config/data/acp/antigravity/install/agy`,并让
-`argv` 指向它。镜像在升级时会替换自己的文件系统;`/config` 才是卷,因此下一个镜像会启动同一个二进制文件并找到同一份登录。
+每个 transport 实例在所有 provider 之间共享一个资源感知的准入控制器。
+等待中的轮次受 provider 内 FIFO 队列和 transport 全局上限约束;同一会话前缀的
+请求在 provider 内串行。饱和时返回 `503 local_capacity` 与 `Retry-After`。
+弹性目标采样 cgroup v2 的 CPU/内存和 PSI,只调整后续准入,不会终止正在进行的轮次。
+`transport_options` 中的可选配置:
 
-管理面板的登录运行的是同一个 install,并且当命令已经指明 `--gemini-dir` 时,会写入该目录。
-此时请不要设置 `acp.home`,或把它设为同一路径:两个不同的目录会被拒绝,而不是在 agent 和它的登录之间分裂。
-`acp.argv` 需要能读取它的核心;本扩展的核心下限已包含该变更。
+| 选项 | 默认值 | 作用 |
+|---|---|---|
+| `elastic` | `true` | 让本地 CPU/内存压力决定共享并发轮次目标 |
+| `processes` | `null` | provider 级硬并发上限;`null` 使用弹性目标 |
+| `max_pending` | `8` | 该 provider 允许排队的轮次数(`0` 表示立即拒绝) |
+| `global_max_pending` | `64` | 整个 transport 的排队轮次上限(`0` 表示不限制) |
+| `global_processes` | `0` | transport 级硬并发上限(`0` 表示不额外限制) |
+| `queue_timeout` | `null` | 固定排队超时秒数;`null` 使用宿主 deadline 和断连检测 |
+
+每轮都在请求 profile(`antigravity_acp_timing`)中记录有界分阶段耗时
+(`queue_ms`、`spawn_ms`、`session_new_ms`、`model_switch_ms`、`first_event_ms`、
+`total_ms`),transport 还提供 `capacity_snapshot()` 给 `/admin/api/capacity`
+和 `/health`。加固模式默认设置 `AGY_CLI_MODEL_API_MAX_RETRIES=0`,避免一次宿主请求
+在占用会话 worker 和准入槽位时变成静默重试风暴;需要时可通过环境变量显式覆盖。
+
 
 ## 配置 provider
 
@@ -113,63 +130,65 @@ agent 命令指定的是 **install**;`acp.home` 指定的是 **profile**。要�
 }
 ```
 
+模型 id 来自 ACP 会话:`model` 配置项的选项值和 `models.availableModels`。`agy` 决定向客户端
+提供哪些模型,因此列表以会话公布的内容为准。会话中途切换模型使用 `session/set_config_option`
+(或 `session/set_model`);请求的模型不在会话提供范围内时,保留会话报告的实际模型,而不是错误归属。
+
 ## 工具策略
 
-`agy` 默认自行批准其工具,这会把网关主机交给网关的每个客户端。
-因此该 transport 会在网关自有的 profile(`--gemini-dir <acp_home>`)中启动 `agy`,并在每一轮之前重新声明:
+`agy` 默认自动批准自带工具,这会把网关主机交给网关的每个客户端。agy 1.5.17 及之后对自定义
+`--agent` 会话按约 4 倍套餐额度计费,因此本 lane 运行 agy 的**默认 agent**,并用多层机制限制自带工具:
 
-- 一个没有工具的自定义 agent;
-- 一个只允许网关 loopback MCP 服务器的 `PreToolUse` hook;
-- `toolPermission: strict` 以及 `permissions.allow: ["mcp(*)"]`;
-- `--process-per-session`。
+- 只放行网关回环 MCP 服务器的 `PreToolUse` hook;
+- 网关自有配置中的 `toolPermission: strict` 与 `permissions.allow: ["mcp(*)"]`;
+- `session/new` 上的 `_meta.antigravity.disabledTools` 与 `eagerMcpServers`;
+- 客户端的权限门(只允许已声明的桥接 MCP 工具)和自带工具帧守卫(一旦出现即停止该轮并返回 HTTP 502)。
 
-每一个内置工具的权限请求都会被拒绝,而 `agy` 启动内置工具的那一轮会以 HTTP 502 终止。
+所有自带工具的权限请求都会被拒绝,agy 一旦启动自带工具,该轮请求即被停止。
 
-**客户端工具**,即由 API 请求声明的工具,则不同。它们会作为名为 `llm_rosetta_tools` 的 loopback HTTP MCP 端点,
-在 `session/new` 中提供给 `agy`。`agy` 1.5.14 按其直接的 MCP 名称
-(`mcp_llm_rosetta_tools_<tool>`)调用;1.5.13 使用的是 `call_mcp_tool` 元工具。
-网关把调用交给 API 客户端,并在下一个 API 请求携带结果时回复挂起的 MCP 请求。
+**客户端工具**——API 请求声明的工具——通过 `session/new` 中名为 `llm_rosetta_tools` 的回环 HTTP
+MCP 端点提供给 `agy`。`agy` 会预先加载这些工具(`_meta: {"antigravity/alwaysLoad": true}`);
+工具调用会挂起当前轮,在下一个携带工具结果的 API 请求到来时继续同一个 agy 会话。
 
-该桥接在核心中针对一个假的 ACP agent 做了测试,并已对 `agy` 1.5.14 做了实机验证:请求中的 `echo` 工具到达了 agent,
-agent 的调用使该轮挂起,客户端的结果使其恢复,agent 随后用该结果作答。1.5.14 版本直接命名 MCP 工具
-(`mcp_llm_rosetta_tools_echo`);1.5.13 则经由 `call_mcp_tool` 路由。
-网关的 hook 仅对自己的服务器允许这两种形态,其余一概不允许,因此 `tools` 默认开启。不得接收客户端工具的模型,
-可以显式声明其他 capabilities:
+## 额度
 
-```jsonc
-{
-  "models": {
-    "gemini-3.1-pro": {
-      "provider": "antigravity",
-      "capabilities": ["text", "vision", "reasoning"]
-    }
-  }
-}
-```
-
-## 配额
-
-`agy acp` 的各轮只携带 token 计数,因此 Quota 卡片由厂商 CLI 自身填充。该 shim 声明了 `quota.local`,
-网关会使用该 lane 的 profile 运行同一个 CLI:
+`agy acp` 的轮次只携带 token 数,所以 Quota 卡片由厂商 CLI 自己填充。shim 声明了 `quota.local`:
 
 ```
-agy -p "/usage" --output-format json
+agy --gemini_dir <lane_home> usage --output-format json
 ```
 
-`{acp_argv0}` 会展开为该 lane 声明的 `acp.argv[0]`,因此读取会跟随该 lane 所用的 install。
-print 模式不接受 `--gemini-dir`;profile 改为通过 `ANTIGRAVITY_APP_DATA_DIR={acp_home}` 传入,
-所以条目覆盖必须保留该变量(或不指定 `env` 而继承它)。如果 `argv[0]` 是包装脚本,
-参数 `-p /usage --output-format json` 会交给该包装脚本,它必须把这些参数原样转发给
-`agy`。
+`{lane_home}` 展开为该 lane 的配置目录。该命令与对话轮次使用相同的隔离
+`HOME`/`SSH_CONNECTION`/令牌存储环境,因此只读取该 lane 自己的令牌文件。probe 解码同一个
+`{"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [...]}}}` 信封。
+如果 `transport_options.home` 指定了自定义目录,请在 provider 条目上用同一路径覆盖
+`quota.local.argv`。
 
-## 实机验证:2026-11-23
+## 验证状态
 
-成熟度:`beta`(测试加一次实机验证)。strict profile 的各项措施是针对 `agy` 1.5.13 测量的;1.5.14 上一次实机 `agy acp` tool round trip 已有记录(tool call 发出、客户端结果返回、agent 回复)。它从未在生产网关上配置过。来自 `vendors.toml` 的发布说明:0.5.4 增加了管理面板登录按钮背后由厂商管理的认证 exchange;0.5.5 读取已配置命令中现有的 `--gemini-dir`,使登录跟随运维人员选定的 install,并与核心的三态 `acp.harden`(按名称 / 强制 / 关闭)保持一致;0.5.6 在无法读取 keyring 时向 agent 询问其登录状态,并把登录会话设置的 session-bus 变量传给 secret-tool,使卡片在服务管理器下也能显示 Google 账号。
+成熟度:**beta**。有基于假 `agy` ACP agent 的测试(轮次流程、模型列表、工具挂起/恢复、
+自带工具中止、旧版本拒绝、配置目录文件、权限匹配、准入/队列与计时)。
+
+2027-01-02 在 Linux 上对 `agy` 1.6.2 的实机验证(gateway 0.14.5.dev1,扩展从 wheel 加载):
+
+- `/v1/models` 返回该账号配置的 6 个模型(Gemini Hydrogen / Helium 系列);`agy models`
+  公布 8 个。
+- `GET /admin/api/config/providers/antigravity/quota` 返回 `status=ok`,包含
+  `7 days` 和 `5 hours` 窗口;管理面板的 provider 卡片渲染出两条 quota bar。
+- `gemini-4-hydrogen-low` 的非流式与流式请求均成功;流式返回内容、`finish_reason=stop`、
+  usage 和 `[DONE]`。
+- 工具调用请求通过桥接的 MCP 返回 `tool_calls`(`add(2,3)`),自带工具请求被拒绝。
+- 凭据隔离以 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` 和 lane 本地令牌文件运行 agy,
+  未读写宿主机 keyring。
+- `/admin/api/capacity` 暴露 `antigravity_acp` 快照,包含 `admitted`/`released` 计数和
+  分阶段耗时。
+- 加固启动传入 `--disable-telemetry` 与 `--include-default-customizations=false`;
+  worker 日志只出现必要的 Google 端点。
 
 ## 限制
 
-- `acp.harden: false` 会为自定义 `agy` 命令关闭网关自有的 profile;
-  此时命令按原样运行,可能重新启用主机工具,风险由运维人员自行承担。
-- ACP 的各轮不携带采样参数;这些设置会作为被丢弃的转换警告报告。
-- Google 可能暂停在 Antigravity 自家客户端之外使用的账号。使用该 lane 风险自负,
-  并且最好使用备用账号。
+- `transport_options.harden: false` 会关闭网关自有的加固配置;自定义 `agy` 命令将按原样运行,
+  可能重新启用主机工具,风险由操作员承担。
+- 超过 agy 128 KiB 上限的单条 prompt 尚未分片;很长的历史会整段发送。
+- ACP 轮次不携带采样参数;这些设置会报告为转换丢失警告。
+- Google 可能封禁被判定在 Antigravity 之外使用的账号。请自负责任,建议使用小号。

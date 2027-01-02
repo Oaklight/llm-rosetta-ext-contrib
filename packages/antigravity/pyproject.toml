@@ -22,7 +22,7 @@ antigravity = "llm_rosetta_ext.antigravity"
 # so the data files the loader reads are named below.
 [tool.setuptools]
 package-dir = { "llm_rosetta_ext.antigravity" = "." }
-packages = ["llm_rosetta_ext.antigravity"]
+packages = ["llm_rosetta_ext.antigravity", "llm_rosetta_ext.antigravity.transport"]
 
 [tool.setuptools.package-data]
 "llm_rosetta_ext.antigravity" = ["README_en.md", "README_zh.md", "plugin.yaml", "provider.yaml", "llm/provider.yaml"]

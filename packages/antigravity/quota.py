@@ -5,10 +5,12 @@ token counts, so the gateway cannot learn the plan's allowance from it.  The
 CLI itself can print it, though, and the shim declares that command under
 ``quota.local``:
 
-    agy -p "/usage" --output-format json
+    agy --gemini_dir <lane_home> usage --output-format json
 
-The command keeps the lane's profile through ``ANTIGRAVITY_APP_DATA_DIR``, so
-the reading belongs to the same Google account the lane signs in with.  Its
+(agy 1.5.22 added the ``usage`` subcommand; this lane requires agy 1.6.x, so
+it never falls back to print mode.)  The command keeps the lane's profile
+through the top-level ``--gemini_dir`` flag, so the reading belongs to the
+same Google account the lane signs in with.  Its
 reply names groups (Gemini models, Claude and GPT models), and each group has
 a five-hour and a weekly bucket; every bucket reports ``remaining_fraction``
 and ``reset_time``.  This module turns those buckets into windows.
@@ -27,6 +29,7 @@ if TYPE_CHECKING:
 #: The vendor's window key, its display name, and its length.
 _WINDOWS = {
     "5h": ("5 hours", 5 * 3600),
+    "daily": ("1 day", 24 * 3600),
     "weekly": ("7 days", 7 * 24 * 3600),
 }
 
@@ -57,7 +60,7 @@ class AntigravityUsageProbe:
         )
 
     def parse_local(self, body: Any) -> tuple[str | None, list[QuotaWindow]]:
-        """Decode the JSON printed by ``agy -p "/usage" --output-format json``.
+        """Decode the JSON printed by ``agy usage --output-format json``.
 
         Args:
             body: The decoded stdout.  The command wraps its payload in
@@ -65,8 +68,10 @@ class AntigravityUsageProbe:
                 a bare ``{"groups": [...]}`` is accepted too.
 
         Returns:
-            ``(None, windows)``, one window per group bucket, named after the
-            group ("Gemini Models — 5 hours").
+            ``(None, windows)``, one window per group bucket, named by its
+            cadence only ("5 hours", "7 days") so the admin panel can
+            translate the label through i18n.  The vendor's group name is
+            not rendered.
 
         Raises:
             QuotaProbeError: The command failed, or its payload named no
@@ -98,7 +103,12 @@ class AntigravityUsageProbe:
         for group in groups:
             if not isinstance(group, dict):
                 continue
-            group_name = str(group.get("name") or "").strip()
+            group_name = str(
+                group.get("name")
+                or group.get("displayName")
+                or group.get("display_name")
+                or ""
+            ).strip()
             buckets = group.get("buckets")
             if not isinstance(buckets, list):
                 continue
@@ -124,24 +134,76 @@ class AntigravityUsageProbe:
         return None
 
 
+def _remaining_of(bucket: dict[str, Any]) -> float | None:
+    """The bucket's remaining share in both agy spellings, if measured."""
+    for key in ("remaining_fraction", "remainingFraction"):
+        value = bucket.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+    nested = bucket.get("remaining")
+    if isinstance(nested, dict):
+        for key in ("remaining_fraction", "remainingFraction"):
+            value = nested.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return float(value)
+        if nested.get("case") == "remainingFraction":
+            value = nested.get("value")
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return float(value)
+    return None
+
+
+def _window_key(bucket: dict[str, Any]) -> str:
+    """The bucket's cadence: its ``window`` field, else derived from id/name."""
+    explicit = str(bucket.get("window") or "").strip().lower()
+    if explicit in _WINDOWS:
+        return explicit
+    haystack = " ".join(
+        str(bucket.get(key) or "")
+        for key in (
+            "id",
+            "bucketId",
+            "bucket_id",
+            "name",
+            "displayName",
+            "display_name",
+        )
+    ).lower()
+    if "week" in haystack:
+        return "weekly"
+    if (
+        "five" in haystack
+        or "5h" in haystack
+        or "5-hour" in haystack
+        or "5 hour" in haystack
+    ):
+        return "5h"
+    if "day" in haystack or "daily" in haystack or "1d" in haystack:
+        return "daily"
+    return explicit
+
+
 def _window_of(bucket: Any, group: str, window_type: Any, parse_iso: Any) -> Any:
     """One group bucket as a ``QuotaWindow``, or ``None`` if it carries none."""
-    if not isinstance(bucket, dict) or bucket.get("disabled"):
+    if not isinstance(bucket, dict) or bucket.get("disabled") is True:
         return None
-    remaining = bucket.get("remaining_fraction")
-    if isinstance(remaining, bool) or not isinstance(remaining, (int, float)):
+    remaining = _remaining_of(bucket)
+    if remaining is None:
         return None
-    key = str(bucket.get("window") or "")
+    key = _window_key(bucket)
     display, span = _WINDOWS.get(key, (key, None))
     if not display:
         return None
-    share = max(0.0, min(1.0, float(remaining)))
-    name = f"{group} — {display}" if group else display
+    share = max(0.0, min(1.0, remaining))
+    name = display
+    reset = bucket.get("reset_time")
+    if reset is None:
+        reset = bucket.get("resetTime")
     return window_type(
         name=name,
         used_percent=round((1.0 - share) * 100.0, 2),
         span_seconds=span,
-        resets_at=parse_iso(bucket.get("reset_time")),
+        resets_at=parse_iso(reset),
         status="ok",
     )
 
